@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! ThermCheck: explains in plain words why a Windows laptop is slow, hot or
+//! ThermCheck: explains in plain words why a Windows laptop or PC is slow, hot or
 //! loud, and offers one-click fixes.
 //!
 //! Usage:  ThermCheck.exe            open the window
@@ -39,7 +39,7 @@ fn probe() {
     }
 }
 
-const HELP: &str = "ThermCheck - explains why your laptop is slow, hot or loud.
+const HELP: &str = "ThermCheck - explains why your laptop or PC is slow, hot or loud.
 
 Usage: ThermCheck.exe [options]
 

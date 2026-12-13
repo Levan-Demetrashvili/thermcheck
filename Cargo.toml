@@ -1,8 +1,8 @@
 [package]
 name = "thermcheck"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
-description = "Explains in plain words why a Windows laptop is slow, hot or loud, and fixes it."
+description = "Explains in plain words why a Windows laptop or PC is slow, hot or loud, and fixes it."
 rust-version = "1.85"
 
 [[bin]]

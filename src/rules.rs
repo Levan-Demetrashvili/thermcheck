@@ -130,10 +130,10 @@ pub fn check(s: &Snapshot, sensitivity: &str) -> Vec<Finding> {
         let why = if is_protected(&a.name) {
             format!(
                 "{n} is part of Windows, so it shouldn't be closed. This is often caused by a driver or a stuck \
-                 background task; restarting the laptop usually fixes it."
+                 background task; restarting the computer usually fixes it."
             )
         } else {
-            "When one app uses this much of the processor, everything else waits for it, the laptop heats up \
+            "When one app uses this much of the processor, everything else waits for it, the computer heats up \
              and the fans spin faster."
                 .to_string()
         };
@@ -211,7 +211,7 @@ pub fn check(s: &Snapshot, sensitivity: &str) -> Vec<Finding> {
                 if s.on_battery { RED } else { YELLOW },
                 format!("Your {gpu_name} is {util:.0}% busy{temp}{watts}"),
                 format!(
-                    "Most of it comes from {who}. The gaming GPU is the main reason gaming laptops get loud and \
+                    "Most of it comes from {who}. The gaming GPU is the main reason gaming laptops and PCs get loud and \
                      hot during everyday work.{tail}"
                 ),
             );
@@ -270,8 +270,8 @@ pub fn check(s: &Snapshot, sensitivity: &str) -> Vec<Finding> {
                     "Your processor is slowing itself down to cool off",
                     format!(
                         "It's busy but only running at about {perf:.0}% of its normal speed. That means it's too \
-                         hot. Keep the vents clear (don't use it on a bed or sofa), raise the back of the laptop a \
-                         little, and clean dust out of the vents if it's been a year or more."
+                         hot. Keep the vents clear (a laptop shouldn't sit on a bed or sofa; raising its back a little \
+                         helps), and clean dust out of the vents and fans if it's been a year or more."
                     ),
                 ));
             }
@@ -289,7 +289,7 @@ pub fn check(s: &Snapshot, sensitivity: &str) -> Vec<Finding> {
         f.push(Finding::new(
             "heat:board",
             RED,
-            format!("Inside the laptop is very hot ({t:.0}°C)"),
+            format!("Inside the computer is very hot ({t:.0}°C)"),
             "Keep the vents clear and use it on a hard, flat surface.",
         ));
     }
@@ -384,7 +384,8 @@ pub fn check(s: &Snapshot, sensitivity: &str) -> Vec<Finding> {
                 label: "Restart in 1 minute".into(),
                 action: Action::Restart,
                 confirm: Some(
-                    "Restart the laptop in 1 minute?\n\nSave your work first. You can cancel with: shutdown /a".into(),
+                    "Restart the computer in 1 minute?\n\nSave your work first. You can cancel with: shutdown /a"
+                        .into(),
                 ),
             })),
         );
@@ -421,7 +422,7 @@ pub fn check(s: &Snapshot, sensitivity: &str) -> Vec<Finding> {
 /// Overall headline for a check-up: (severity, headline, sub-line).
 pub fn verdict(findings: &[Finding]) -> (u8, String, String) {
     let Some(first) = findings.first() else {
-        return (OK, "Everything looks normal".into(), "Nothing is slowing your laptop down right now.".into());
+        return (OK, "Everything looks normal".into(), "Nothing is slowing your computer down right now.".into());
     };
     let n = findings.iter().filter(|x| x.severity >= YELLOW).count();
     match first.severity {

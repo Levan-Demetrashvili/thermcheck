@@ -37,7 +37,7 @@ pub fn run(action: &Action) -> String {
                 .status()
                 .is_ok_and(|s| s.success());
             if ok {
-                "The laptop will restart in 1 minute. To cancel, run: shutdown /a".into()
+                "The computer will restart in 1 minute. To cancel, run: shutdown /a".into()
             } else {
                 "Couldn't schedule the restart.".into()
             }
@@ -77,7 +77,7 @@ fn close_app(name: &str, pids: &[u32]) -> String {
         (_, 0) => format!("Closed {n}."),
         _ => format!(
             "Closed part of {n}, but {failed} process(es) need administrator rights. Close it normally or restart \
-             the laptop."
+             the computer."
         ),
     }
 }

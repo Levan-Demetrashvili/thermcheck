@@ -96,9 +96,9 @@ const SYSTEM_BUSY: &[(&str, &str)] = &[
     ("mpdefendercoreservice.exe", "This is the built-in antivirus. It usually calms down within a few minutes."),
     (
         "tiworker.exe",
-        "Windows is installing updates. Keep the laptop plugged in; it usually finishes in 10-30 minutes.",
+        "Windows is installing updates. Keep the computer on and plugged in; it usually finishes in 10-30 minutes.",
     ),
-    ("trustedinstaller.exe", "Windows is installing updates. Keep the laptop plugged in and let it finish."),
+    ("trustedinstaller.exe", "Windows is installing updates. Keep the computer on and plugged in and let it finish."),
     ("mousocoreworker.exe", "Windows is checking for or downloading updates. This is temporary."),
     ("usocoreworker.exe", "Windows is checking for or downloading updates. This is temporary."),
     (

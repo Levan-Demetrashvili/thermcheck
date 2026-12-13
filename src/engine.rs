@@ -1,4 +1,4 @@
-//! Background thread: samples the laptop, runs check-ups and the monitor.
+//! Background thread: samples the computer, runs check-ups and the monitor.
 //!
 //! The UI never touches the Sampler. It sends `Cmd`s and reads `Shared`.
 

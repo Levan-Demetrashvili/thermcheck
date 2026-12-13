@@ -1,4 +1,4 @@
-//! Collects a snapshot of what the laptop is doing right now.
+//! Collects a snapshot of what the computer is doing right now.
 //!
 //! One Sampler is reused: per-process CPU and disk numbers are differences
 //! between two consecutive calls to `sample()`.

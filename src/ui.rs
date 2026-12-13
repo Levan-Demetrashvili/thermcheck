@@ -472,7 +472,7 @@ impl App {
         page_req: &Arc<AtomicU8>,
     ) {
         let open = MenuItem::new("Open ThermCheck", true, None);
-        let check = MenuItem::new("Check my laptop now", true, None);
+        let check = MenuItem::new("Check my computer now", true, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
         let _ = menu.append_items(&[&open, &check, &PredefinedMenuItem::separator(), &quit]);
@@ -611,7 +611,6 @@ impl App {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(14.0);
-            ui.label(txt(format!("v{VERSION} · Rust"), 11.0, p.muted));
             let (t, c) = if sh.settings.monitor {
                 (format!("● Watching in the background\n   every {} min", sh.settings.check_minutes), p.accent)
             } else {
@@ -630,18 +629,18 @@ impl App {
 
     // ------------------------------------------------------------ check-up
     fn page_checkup(&mut self, ui: &mut Ui, p: &Pal, sh: &mut Shared) {
-        Self::header(ui, p, "Check-up", "Finds out why your laptop is slow, hot or loud, and how to fix it.");
+        Self::header(ui, p, "Check-up", "Finds out why your computer is slow, hot or loud, and how to fix it.");
         let (sev, head, sub) = if sh.checking {
             (
                 None,
-                "Checking your laptop…".to_string(),
+                "Checking your computer…".to_string(),
                 "Looking at apps, memory, graphics, heat, disk and battery.".to_string(),
             )
         } else if let Some(c) = &sh.check {
             let (s, h, sub) = rules::verdict(&c.findings);
             (Some(s), h, format!("{sub}\nChecked at {}", c.at.format("%H:%M:%S")))
         } else {
-            (None, "Ready when you are".into(), "Click the button to check what your laptop is doing.".into())
+            (None, "Ready when you are".into(), "Click the button to check what your computer is doing.".into())
         };
         let mut clicked = false;
         card(p).inner_margin(Margin::symmetric(20, 20)).show(ui, |ui| {
@@ -666,7 +665,7 @@ impl App {
                     } else if sh.check.is_some() {
                         "Check again"
                     } else {
-                        "Check my laptop"
+                        "Check my computer"
                     };
                     clicked = primary_button(ui, p, label, !sh.checking, vec2(190.0, 44.0), 15.0).clicked();
                 });
@@ -709,7 +708,7 @@ impl App {
         if c.findings.is_empty() {
             ui.add_space(10.0);
             ui.label(txt(
-                "Your laptop is healthy right now.\nIf it feels slow later, click Check again while it's happening.",
+                "Your computer is healthy right now.\nIf it feels slow later, click Check again while it's happening.",
                 14.0,
                 p.muted,
             ));
@@ -733,7 +732,7 @@ impl App {
 
     // ------------------------------------------------------------ live
     fn page_live(&mut self, ui: &mut Ui, p: &Pal, sh: &Shared) {
-        Self::header(ui, p, "Live view", "What your laptop is doing right now, updated every 2 seconds.");
+        Self::header(ui, p, "Live view", "What your computer is doing right now, updated every 2 seconds.");
         self.show_toast(ui, p);
         ui.add_space(4.0);
         let Some(s) = &sh.latest else {
@@ -841,7 +840,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(bold("What's using your laptop", 14.0).color(p.text));
+                    ui.label(bold("What's using your computer", 14.0).color(p.text));
                     let hint = match self.live_sort {
                         SortBy::Ram => "Apps holding the most memory",
                         SortBy::Gpu => "Apps using the graphics card",
@@ -954,7 +953,7 @@ impl App {
                 // Ranked by total work over the whole period, ties by name: stable between redraws
                 let busy = storage::busiest_apps(samples.iter().copied(), 3);
                 let line = if busy.is_empty() {
-                    "Nothing kept your laptop busy in this period.".to_string()
+                    "Nothing kept your computer busy in this period.".to_string()
                 } else {
                     let parts: Vec<String> = busy
                         .iter()
@@ -1015,7 +1014,7 @@ impl App {
                 ui,
                 p,
                 "Watch in the background",
-                "Checks your laptop every few minutes and records problems in History.",
+                "Checks your computer every few minutes and records problems in History.",
                 |ui| {
                     toggle(ui, p, &mut s.monitor);
                 },
@@ -1111,11 +1110,7 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        ui.label(txt(
-            format!("{APP_NAME} {VERSION} · built in Rust · data in {}", data_dir().display()),
-            11.0,
-            p.muted,
-        ));
+        ui.label(txt(format!("{APP_NAME} {VERSION} · data in {}", data_dir().display()), 11.0, p.muted));
     }
 
     // ------------------------------------------------------------ dialogs

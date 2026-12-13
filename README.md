@@ -1,10 +1,12 @@
 # ThermCheck
 
-**Why is my laptop slow, hot or loud?** ThermCheck answers that in plain words and offers one-click fixes.
+[![Build](https://github.com/Levan-Demetrashvili/thermcheck/actions/workflows/build.yml/badge.svg)](https://github.com/Levan-Demetrashvili/thermcheck/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/Levan-Demetrashvili/thermcheck)](https://github.com/Levan-Demetrashvili/thermcheck/releases/latest)
 
-It's a small, native Windows app written in Rust. It's built with gaming laptops in mind (for example the
-ASUS TUF A18), where the NVIDIA GPU, the power mode and battery drain matter most, but it works on any
-Windows 10/11 laptop or PC.
+**Why is my laptop or PC slow, hot or loud?** ThermCheck answers that in plain words and offers one-click fixes.
+
+It's a small, native Windows app written in Rust, for laptops and desktop PCs running Windows 10 or 11. On
+gaming laptops it also watches what matters most there: which GPU is awake, the power mode and battery drain.
 
 ## Download and install
 
@@ -16,7 +18,8 @@ Windows 10/11 laptop or PC.
 
 Running a newer setup.exe upgrades in place and keeps your settings.
 
-> **SmartScreen warning:** the app isn't code-signed yet, so Windows may say it "protected your PC" on the first
+> **SmartScreen warning:** the app isn't code-signed yet (signing through SignPath Foundation is being set up;
+> see the [code signing policy](CODE_SIGNING_POLICY.md)), so Windows may say it "protected your PC" on the first
 > run. Click *More info → Run anyway*. Each download has a `.sha256` file you can use to check that it wasn't
 > changed:
 > ```powershell
@@ -48,9 +51,9 @@ and can't be closed from the app.
 - **Check-up:** a one-line verdict, status chips and one card per problem, each with its fix buttons.
 - **Live view:**
   - CPU, memory, GPU and power tiles, plus a 5-minute chart.
-  - *What's using your laptop*: one row per app with a load dot (light / moderate / heavy), a bar, plain details
+  - *What's using your computer*: one row per app with a load dot (light / moderate / heavy), a bar, plain details
     (memory, processes, ⚡ gaming GPU, busy disk) and a Close button. Sort by processor, memory, graphics or disk.
-- **History:** charts for 3 hours, 24 hours or 7 days; the apps that kept the laptop busiest; and every problem
+- **History:** charts for 3 hours, 24 hours or 7 days; the apps that kept the computer busiest; and every problem
   the background monitor recorded.
 - **Settings:** background checks (every 15 minutes by default, from 1 minute to 1 hour), notifications,
   sensitivity, tray, start with Windows, theme and how long history is kept.
@@ -101,8 +104,8 @@ You need:
 
 - [Rust](https://rustup.rs) 1.85 or newer. The GNU toolchain (`stable-x86_64-pc-windows-gnu`) works without
   Visual Studio.
-- Optional: `windres` from [MSYS2](https://www.msys2.org) (`pacman -S mingw-w64-ucrt-x86_64-binutils`). It
-  embeds the icon and version info in the exe. Without it the build still works, but the exe has the default
+- Optional: `windres` from [MSYS2](https://www.msys2.org) (`pacman -S mingw-w64-ucrt-x86_64-gcc`, which
+  includes windres and the preprocessor it needs). It embeds the icon and version info in the exe. Without it the build still works, but the exe has the default
   icon.
 - Optional: [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`) to
   build `setup.exe`.
@@ -130,6 +133,10 @@ Everything ends up in `dist\`. The tests cover:
 
 The tests never close apps or change settings.
 
+GitHub Actions runs the same script on every push ([`build.yml`](.github/workflows/build.yml)). The built
+files can be downloaded from each run's *Artifacts* section. Pushing a version tag (for example `v1.1`) also
+creates a **draft** release with the files attached; check it on the Releases page, then publish it.
+
 Tip: if the source folder is synced (OneDrive, Dropbox), put the build output elsewhere with a local
 `.cargo/config.toml` (it's git-ignored), containing `[build]` and `target-dir = "C:/path/outside/sync"`.
 
@@ -152,7 +159,8 @@ Tip: if the source folder is synced (OneDrive, Dropbox), put the build output el
 | `packaging/ThermCheck.iss` | Inno Setup installer script |
 | `packaging/install.ps1`, `uninstall.ps1` | Script-based install for the portable zip |
 | `build-release.ps1` | Checks, tests, builds and packages |
+| `.github/workflows/build.yml` | The same build on GitHub Actions, plus draft releases from tags |
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). See also the [code signing policy](CODE_SIGNING_POLICY.md).

@@ -1,0 +1,114 @@
+# Builds, tests and packages ThermCheck on GitHub's Windows machines.
+#
+# - Every push and pull request: format check, clippy, unit tests, release build,
+#   setup.exe and portable zip. The files are kept as a downloadable "artifact"
+#   on the workflow run.
+# - Pushing a tag like v1.1: the same, plus a DRAFT GitHub release with the
+#   files attached. Review the draft on the Releases page, then publish it.
+#
+# Code signing (SignPath) will be added here once the project is approved.
+
+name: Build
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (GNU toolchain)
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
+          rustup default stable-x86_64-pc-windows-gnu
+          rustc --version
+
+      # windres (embeds the exe icon and version info) and the gcc it uses for preprocessing
+      - name: Install MSYS2 tools
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Point the build at windres
+        run: |
+          $windres = Join-Path '${{ steps.msys2.outputs.msys2-location }}' 'ucrt64\bin\windres.exe'
+          if (-not (Test-Path $windres)) { throw "windres not found at $windres" }
+          "WINDRES=$windres" >> $env:GITHUB_ENV
+
+      - name: Install Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-gnu-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-gnu-
+
+      - name: Check, test, build and package
+        run: ./build-release.ps1
+
+      - name: Check the tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $tag = '${{ github.ref_name }}'.TrimStart('v')
+          # v1.0 matches 1.0.0, v1.2.3 matches 1.2.3
+          if (-not ("$version" -eq $tag -or "$version" -like "$tag.0")) {
+            throw "Tag ${{ github.ref_name }} doesn't match Cargo.toml version $version"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThermCheck-${{ github.sha }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ThermCheck-${{ github.sha }}
+          path: dist
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* \
+            --repo "${{ github.repository }}" \
+            --title "ThermCheck ${{ github.ref_name }}" \
+            --generate-notes \
+            --draft
