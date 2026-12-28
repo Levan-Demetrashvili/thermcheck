@@ -1,0 +1,52 @@
+# Runs the real ThermCheck.exe against virtual NVIDIA cards: every generation,
+# old drivers, and cards that overheat, crash or freeze. See tests/virtual-gpu.
+
+name: Virtual GPUs
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: virtual-gpus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  virtual-gpus:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (GNU toolchain)
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: virtual-gpus-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+
+      - name: Build ThermCheck
+        run: cargo build --release
+
+      - name: Build the virtual driver
+        run: |
+          gcc -shared -O1 -Wall -Werror -static -o target/nvml.dll tests/virtual-gpu/nvml.c
+          if ($LASTEXITCODE) { exit 1 }
+          gcc -shared -O1 -Wall -Werror -static -DOLD_DRIVER -o target/nvml-old.dll tests/virtual-gpu/nvml.c
+          exit $LASTEXITCODE
+
+      - name: Test on virtual cards
+        run: python tests/virtual-gpu/run.py target/release/ThermCheck.exe target

@@ -31,6 +31,10 @@ pub struct Settings {
     /// system / light / dark
     pub appearance: String,
     pub keep_days: u32,
+    /// GPU tuning levels that failed on this computer (see `tune::is_blocked`)
+    pub gpu_failed: Vec<String>,
+    /// GPU tuning level on trial right now. Still here at the next start = the computer crashed.
+    pub gpu_trial: Option<String>,
     /// Settings format; files without it predate the 15-minute default.
     #[serde(default)]
     pub version: u32,
@@ -50,6 +54,8 @@ impl Default for Settings {
             close_to_tray: true,
             appearance: "system".into(),
             keep_days: 14,
+            gpu_failed: vec![],
+            gpu_trial: None,
         }
     }
 }
@@ -85,6 +91,20 @@ impl Settings {
         (s, true)
     }
 
+    pub fn block_gpu_level(&mut self, id: &str) {
+        if !self.gpu_failed.iter().any(|f| f == id) {
+            self.gpu_failed.push(id.to_string());
+        }
+    }
+
+    /// A trial that never finished means the computer or the app crashed during
+    /// it: block that level. Returns true if that happened.
+    pub fn block_crashed_gpu_trial(&mut self) -> bool {
+        let Some(id) = self.gpu_trial.take() else { return false };
+        self.block_gpu_level(&id);
+        true
+    }
+
     pub fn save(&self) {
         self.save_to(&data_dir().join("settings.json"));
     }
@@ -94,7 +114,13 @@ impl Settings {
     pub fn save_to(&self, path: &std::path::Path) {
         let tmp = path.with_extension("json.tmp");
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            if fs::write(&tmp, json).is_ok() {
+            // Flushed to the disk itself, so it survives the computer freezing right after
+            let write = || -> std::io::Result<()> {
+                let mut f = File::create(&tmp)?;
+                f.write_all(json.as_bytes())?;
+                f.sync_all()
+            };
+            if write().is_ok() {
                 let _ = fs::rename(&tmp, path);
             }
         }
@@ -315,6 +341,17 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"monitor": false}"#).unwrap();
         assert!(!s.monitor);
         assert_eq!(s.check_minutes, 15);
+    }
+
+    #[test]
+    fn crashed_gpu_trial_blocks_that_level() {
+        let mut s = Settings::default();
+        assert!(!s.block_crashed_gpu_trial());
+        for _ in 0..2 {
+            s.gpu_trial = Some("undervolt-medium".into());
+            assert!(s.block_crashed_gpu_trial());
+        }
+        assert_eq!((s.gpu_trial, s.gpu_failed), (None, vec!["undervolt-medium".to_string()]));
     }
 
     #[test]

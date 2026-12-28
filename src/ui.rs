@@ -21,6 +21,8 @@ use crate::names::friendly;
 use crate::rules::{self, Finding, Fix, OK, RED, YELLOW};
 use crate::sampler::{now_secs, SortBy};
 use crate::storage::{self, data_dir};
+use crate::tune::{self, Profile};
+use crate::tune_win::{State as TuneState, Tuner};
 use crate::{fixes, icon, win};
 
 pub const APP_NAME: &str = "ThermCheck";
@@ -134,7 +136,7 @@ fn primary_button(ui: &mut Ui, p: &Pal, label: &str, enabled: bool, min: egui::V
 
 fn secondary_button(ui: &mut Ui, p: &Pal, label: &str, color: Color32) -> egui::Response {
     ui.add(
-        egui::Button::new(txt(label, 13.0, color))
+        egui::Button::new(txt(label, 15.0, color))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::new(1.0_f32, p.border))
             .corner_radius(CornerRadius::same(8))
@@ -170,8 +172,8 @@ fn progress(ui: &mut Ui, p: &Pal, fraction: f32, color: Color32) {
 
 fn legend(ui: &mut Ui, p: &Pal) {
     for (c, label) in [(p.dgpu, "Gaming GPU"), (p.ram, "Memory"), (p.cpu, "Processor")] {
-        ui.label(txt(label, 12.0, p.muted));
-        ui.label(txt("●", 13.0, c));
+        ui.label(txt(label, 14.0, p.muted));
+        ui.label(txt("●", 15.0, c));
         ui.add_space(8.0);
     }
 }
@@ -187,12 +189,12 @@ fn line_chart(
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter_at(rect);
-    let (left, right, top, bottom) = (40.0, 8.0, 8.0, if time_axis { 22.0 } else { 8.0 });
+    let (left, right, top, bottom) = (48.0, 8.0, 10.0, if time_axis { 28.0 } else { 8.0 });
     let plot = egui::Rect::from_min_max(
         pos2(rect.left() + left, rect.top() + top),
         pos2(rect.right() - right, rect.bottom() - bottom),
     );
-    let font = FontId::proportional(10.0);
+    let font = FontId::proportional(13.0);
     for i in 0..5 {
         let y = plot.top() + plot.height() * i as f32 / 4.0;
         painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0_f32, p.border));
@@ -220,7 +222,7 @@ fn line_chart(
         }
     }
     if series.iter().all(|(_, pts)| pts.len() < 2) {
-        painter.text(plot.center(), Align2::CENTER_CENTER, "No data yet", FontId::proportional(12.0), p.muted);
+        painter.text(plot.center(), Align2::CENTER_CENTER, "No data yet", FontId::proportional(14.0), p.muted);
         return;
     }
     for (color, pts) in series {
@@ -250,6 +252,7 @@ fn line_chart(
 enum Page {
     Checkup,
     Live,
+    Tuning,
     History,
     Settings,
 }
@@ -267,6 +270,8 @@ pub struct App {
     icon_tex: TextureHandle,
     confirm: Option<Fix>,
     confirm_clear: bool,
+    tuner: Tuner,
+    confirm_tune: Option<Profile>,
     toast: Arc<Mutex<Option<(String, Instant)>>>,
     hist_range: usize,
     start_hidden: bool,
@@ -368,8 +373,8 @@ fn setup_style(ctx: &egui::Context) {
             s.interaction.selectable_labels = false;
             s.spacing.item_spacing = vec2(8.0, 6.0);
             s.spacing.button_padding = vec2(12.0, 6.0);
-            s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
-            s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+            s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(16.0));
+            s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(16.0));
         });
     }
 }
@@ -387,6 +392,13 @@ fn reveal(hwnd: &AtomicIsize, tx: &Sender<Cmd>, ctx: &egui::Context) {
     win::show_window(hwnd.load(Ordering::Relaxed));
     let _ = tx.send(Cmd::Visible(true));
     ctx.request_repaint();
+}
+
+/// The trial ended normally: forget the "crashed during a trial" marker.
+fn end_gpu_trial(sh: &mut Shared) {
+    if sh.settings.gpu_trial.take().is_some() {
+        sh.settings.save();
+    }
 }
 
 fn request_check(shared: &SharedRef, tx: &Sender<Cmd>) {
@@ -437,6 +449,14 @@ impl App {
         if !start_hidden {
             request_check(&shared, &tx);
         }
+        let toast = {
+            let mut sh = crate::engine::lock(&shared);
+            sh.settings.block_crashed_gpu_trial().then(|| {
+                sh.settings.save();
+                let msg = "Your computer or ThermCheck stopped while trying a graphics card option, so that option is now off.";
+                (msg.to_string(), Instant::now())
+            })
+        };
         App {
             ctx,
             shared,
@@ -445,6 +465,7 @@ impl App {
             page_request,
             page: match start_page {
                 "live" => Page::Live,
+                "tuning" => Page::Tuning,
                 "history" => Page::History,
                 "settings" => Page::Settings,
                 _ => Page::Checkup,
@@ -452,7 +473,9 @@ impl App {
             icon_tex,
             confirm: None,
             confirm_clear: false,
-            toast: Arc::new(Mutex::new(None)),
+            tuner: Tuner::default(),
+            confirm_tune: None,
+            toast: Arc::new(Mutex::new(toast)),
             hist_range: 1,
             start_hidden,
             frame_no: 0,
@@ -512,6 +535,7 @@ impl App {
                 reveal(&hwnd, &tx, &ctx);
             } else if e.id == quit_id {
                 let _ = tx.send(Cmd::Stop);
+                end_gpu_trial(&mut crate::engine::lock(&shared)); // the guard undoes it when we exit
                 TRAY.with(|t| t.borrow_mut().take()); // removes the icon right away
                 std::process::exit(0);
             }
@@ -543,7 +567,7 @@ impl App {
             ui,
             |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(txt(msg, 13.0, p.sev[0]));
+                ui.label(txt(msg, 15.0, p.sev[0]));
             },
         );
         ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -587,12 +611,13 @@ impl App {
             ui.add_space(6.0);
             ui.add(egui::Image::new(&self.icon_tex).fit_to_exact_size(vec2(30.0, 30.0)));
             ui.add_space(4.0);
-            ui.label(bold(APP_NAME, 17.0).color(p.text));
+            ui.label(bold(APP_NAME, 19.0).color(p.text));
         });
         ui.add_space(24.0);
         for (page, label) in [
             (Page::Checkup, "Check-up"),
             (Page::Live, "Live view"),
+            (Page::Tuning, "GPU Tuning"),
             (Page::History, "History"),
             (Page::Settings, "Settings"),
         ] {
@@ -602,7 +627,7 @@ impl App {
                 ui.painter().rect_filled(rect, CornerRadius::same(8), p.surface2);
             }
             let font =
-                if selected { FontId::new(14.0, FontFamily::Name("bold".into())) } else { FontId::proportional(14.0) };
+                if selected { FontId::new(16.0, FontFamily::Name("bold".into())) } else { FontId::proportional(16.0) };
             ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, label, font, p.text);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.page = page;
@@ -616,14 +641,14 @@ impl App {
             } else {
                 ("○ Background watching is off".to_string(), p.muted)
             };
-            ui.label(txt(t, 12.0, c));
+            ui.label(txt(t, 14.0, c));
         });
     }
 
     fn header(ui: &mut Ui, p: &Pal, title: &str, sub: &str) {
         ui.add_space(6.0);
-        ui.label(bold(title, 26.0).color(p.text));
-        ui.label(txt(sub, 13.0, p.muted));
+        ui.label(bold(title, 28.0).color(p.text));
+        ui.label(txt(sub, 15.0, p.muted));
         ui.add_space(16.0);
     }
 
@@ -656,8 +681,8 @@ impl App {
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.set_max_width((ui.available_width() - 230.0).max(200.0));
-                    ui.label(bold(&head, 20.0).color(p.text));
-                    ui.add(egui::Label::new(txt(&sub, 13.0, p.muted)).wrap());
+                    ui.label(bold(&head, 22.0).color(p.text));
+                    ui.add(egui::Label::new(txt(&sub, 15.0, p.muted)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = if sh.checking {
@@ -667,7 +692,7 @@ impl App {
                     } else {
                         "Check my computer"
                     };
-                    clicked = primary_button(ui, p, label, !sh.checking, vec2(190.0, 44.0), 15.0).clicked();
+                    clicked = primary_button(ui, p, label, !sh.checking, vec2(190.0, 44.0), 17.0).clicked();
                 });
             });
         });
@@ -695,13 +720,15 @@ impl App {
         chips.push(format!("Power mode: {}", win::power_mode_name(s.power_mode.as_deref())));
         ui.horizontal_wrapped(|ui| {
             for chip in chips {
-                Frame::new()
-                    .fill(p.surface2)
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        ui.label(txt(chip, 12.0, p.muted));
-                    });
+                // a button that does nothing: unlike a frame, it moves to the next line when it doesn't fit
+                ui.add(
+                    egui::Button::new(txt(chip, 14.0, p.muted))
+                        .fill(p.surface2)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(8))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .sense(Sense::hover()),
+                );
             }
         });
         ui.add_space(10.0);
@@ -709,7 +736,7 @@ impl App {
             ui.add_space(10.0);
             ui.label(txt(
                 "Your computer is healthy right now.\nIf it feels slow later, click Check again while it's happening.",
-                14.0,
+                16.0,
                 p.muted,
             ));
             return;
@@ -736,7 +763,7 @@ impl App {
         self.show_toast(ui, p);
         ui.add_space(4.0);
         let Some(s) = &sh.latest else {
-            ui.label(txt("Collecting the first numbers…", 14.0, p.muted));
+            ui.label(txt("Collecting the first numbers…", 16.0, p.muted));
             return;
         };
         ui.columns(4, |cols| {
@@ -822,7 +849,7 @@ impl App {
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(bold("Last 5 minutes", 14.0).color(p.text));
+                ui.label(bold("Last 5 minutes", 16.0).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| legend(ui, p));
             });
             let pts: Vec<_> = sh.live.iter().copied().collect();
@@ -840,20 +867,20 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(bold("What's using your computer", 14.0).color(p.text));
+                    ui.label(bold("What's using your computer", 16.0).color(p.text));
                     let hint = match self.live_sort {
                         SortBy::Ram => "Apps holding the most memory",
                         SortBy::Gpu => "Apps using the graphics card",
                         _ => "Apps working the processor hardest",
                     };
-                    ui.label(txt(hint, 12.0, p.muted));
+                    ui.label(txt(hint, 14.0, p.muted));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for (sort, label) in
                         [(SortBy::Gpu, "Graphics"), (SortBy::Ram, "Memory"), (SortBy::Cpu, "Processor")]
                     {
                         let sel = self.live_sort == sort;
-                        let b = egui::Button::new(txt(label, 12.0, if sel { p.on_accent } else { p.text }))
+                        let b = egui::Button::new(txt(label, 14.0, if sel { p.on_accent } else { p.text }))
                             .fill(if sel { p.accent } else { p.surface2 })
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(8))
@@ -862,7 +889,7 @@ impl App {
                             self.live_sort = sort;
                         }
                     }
-                    ui.label(txt("Sort by", 12.0, p.muted));
+                    ui.label(txt("Sort by", 14.0, p.muted));
                 });
             });
             ui.add_space(8.0);
@@ -888,7 +915,7 @@ impl App {
             rows.truncate(8);
             if rows.is_empty() {
                 ui.add_space(6.0);
-                ui.label(txt("Nothing is busy right now. 👍", 13.0, p.muted));
+                ui.label(txt("Nothing is busy right now. 👍", 15.0, p.muted));
             }
             for (i, (exe, sm)) in rows.iter().enumerate() {
                 let Some(app) = s.apps.get(*exe) else { continue };
@@ -906,7 +933,7 @@ impl App {
             ui.label(txt(
                 "Numbers are averaged over a few seconds so the list stays calm. \
                  \"Part of Windows\" apps can't be closed from here.",
-                11.0,
+                13.5,
                 p.muted,
             ));
         });
@@ -923,7 +950,7 @@ impl App {
         ui.horizontal(|ui| {
             for (i, (label, _)) in RANGES.iter().enumerate() {
                 let sel = self.hist_range == i;
-                let b = egui::Button::new(txt(*label, 13.0, if sel { p.on_accent } else { p.text }))
+                let b = egui::Button::new(txt(*label, 15.0, if sel { p.on_accent } else { p.text }))
                     .fill(if sel { p.accent } else { p.surface2 })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(8))
@@ -946,7 +973,7 @@ impl App {
                     let avg = samples.iter().map(|s| s.cpu).sum::<f32>() / samples.len() as f32;
                     format!("Average processor use: {avg:.0}%")
                 };
-                ui.label(bold(summary, 14.0).color(p.text));
+                ui.label(bold(summary, 16.0).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| legend(ui, p));
             });
             if !samples.is_empty() {
@@ -968,7 +995,7 @@ impl App {
                         .collect();
                     format!("Kept it busiest: {}", parts.join("  ·  "))
                 };
-                ui.add(egui::Label::new(txt(line, 12.0, p.muted)).wrap());
+                ui.add(egui::Label::new(txt(line, 14.0, p.muted)).wrap());
             }
             let series = [
                 (p.cpu, samples.iter().map(|s| (s.t, s.cpu)).collect()),
@@ -978,24 +1005,24 @@ impl App {
             line_chart(ui, p, &series, (now - span, now), 200.0, true);
         });
         ui.add_space(16.0);
-        ui.label(bold("Problems found", 16.0).color(p.text));
+        ui.label(bold("Problems found", 18.0).color(p.text));
         ui.add_space(6.0);
         let events: Vec<_> =
             sh.history.events.iter().rev().filter(|e| e.t >= now - span && e.severity >= YELLOW).take(200).collect();
         if events.is_empty() {
-            ui.label(txt("No problems recorded in this period. 👍", 13.0, p.muted));
+            ui.label(txt("No problems recorded in this period. 👍", 15.0, p.muted));
         }
         for e in events {
             ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(vec2(80.0, 20.0), Layout::left_to_right(Align::Min), |ui| {
-                    ui.label(txt(fmt_time(e.t, "%a %H:%M"), 12.0, p.muted));
+                ui.allocate_ui_with_layout(vec2(96.0, 22.0), Layout::left_to_right(Align::Min), |ui| {
+                    ui.label(txt(fmt_time(e.t, "%a %H:%M"), 14.0, p.muted));
                 });
                 ui.vertical(|ui| {
                     ui.add(
-                        egui::Label::new(bold(format!("● {}", e.title), 13.0).color(p.sev[e.severity.min(3) as usize]))
+                        egui::Label::new(bold(format!("● {}", e.title), 15.0).color(p.sev[e.severity.min(3) as usize]))
                             .wrap(),
                     );
-                    ui.add(egui::Label::new(txt(&e.why, 12.0, p.muted)).wrap());
+                    ui.add(egui::Label::new(txt(&e.why, 14.0, p.muted)).wrap());
                 });
             });
             ui.add_space(8.0);
@@ -1110,23 +1137,214 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        ui.label(txt(format!("{APP_NAME} {VERSION} · data in {}", data_dir().display()), 11.0, p.muted));
+        ui.label(txt(format!("{APP_NAME} {VERSION} · data in {}", data_dir().display()), 13.5, p.muted));
+    }
+
+    // ------------------------------------------------------------ GPU tuning
+    /// Every frame: pick up what happened in the guard process.
+    fn follow_tuning(&mut self, sh: &mut Shared) {
+        if let Some(r) = self.tuner.take_report() {
+            if let Some(p) = r.block {
+                sh.settings.block_gpu_level(p.id());
+                sh.settings.save();
+            }
+            self.set_toast(r.message);
+        }
+        if matches!(self.tuner.state(), TuneState::Off | TuneState::On { .. }) {
+            end_gpu_trial(sh);
+        }
+    }
+
+    fn start_tuning(&self, profile: Profile, sh: &mut Shared) {
+        // Saved before anything changes, so even a sudden power-off is noticed next time
+        sh.settings.gpu_trial = Some(profile.id().into());
+        sh.settings.save();
+        let ctx = self.ctx.clone();
+        let notify = sh.settings.notify;
+        self.tuner.start(
+            profile,
+            move || ctx.request_repaint(),
+            move |r| {
+                if r.failed && notify {
+                    let _ = notify_rust::Notification::new()
+                        .appname(APP_NAME)
+                        .summary("Your graphics card settings changed")
+                        .body(&r.message)
+                        .show();
+                }
+            },
+        );
+    }
+
+    fn page_tuning(&mut self, ui: &mut Ui, p: &Pal, sh: &mut Shared) {
+        Self::header(ui, p, "GPU Tuning", "Make your graphics card cooler and quieter, or steadier in games.");
+        self.show_toast(ui, p);
+        ui.add_space(4.0);
+        let state = self.tuner.state();
+        let off = matches!(state, TuneState::Off);
+        let gpu = sh.latest.as_ref().and_then(|s| s.dgpu_name.clone());
+        let nvidia = gpu.as_deref().is_some_and(|n| n.to_uppercase().contains("NVIDIA"));
+        if off && !nvidia {
+            let why = match (&sh.latest, gpu) {
+                (None, _) => "Looking for your graphics card…".to_string(),
+                (_, Some(name)) => format!("This works with NVIDIA graphics cards only. Yours is: {name}."),
+                _ => "This needs an NVIDIA graphics card, and your computer doesn't seem to have one.".to_string(),
+            };
+            ui.label(txt(why, 16.0, p.muted));
+            return;
+        }
+        let on_battery = sh.latest.as_ref().is_some_and(|s| s.on_battery);
+
+        card(p).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match &state {
+                TuneState::Off => {
+                    ui.label(bold("Your graphics card is running normally", 19.0).color(p.text));
+                    let sub = if on_battery {
+                        "Plug in the charger to use the options below."
+                    } else {
+                        "Pick an option below and try it for one minute. If you don't choose to keep it, it undoes itself."
+                    };
+                    ui.add(egui::Label::new(txt(sub, 15.0, p.muted)).wrap());
+                }
+                TuneState::Busy(what) => {
+                    ui.label(bold(*what, 19.0).color(p.text));
+                }
+                TuneState::Trial { profile, since } => {
+                    let left = (tune::TRIAL_MS / 1000).saturating_sub(since.elapsed().as_secs());
+                    ui.label(bold(format!("Trying {}: {left} seconds left", profile.name().to_lowercase()), 19.0).color(p.text));
+                    let text = "Open a game or a video and see if everything looks right. If the screen flickers or \
+                                freezes, just wait: it undoes itself.";
+                    ui.add(egui::Label::new(txt(text, 15.0, p.muted)).wrap());
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, p, "Keep it", true, vec2(0.0, 32.0), 15.0).clicked() {
+                            self.tuner.keep();
+                        }
+                        if secondary_button(ui, p, "Undo now", p.text).clicked() {
+                            self.tuner.stop();
+                        }
+                    });
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+                TuneState::On { profile } => {
+                    ui.label(bold(format!("{} is on", profile.name()), 19.0).color(p.sev[OK as usize]));
+                    let text = "Keep ThermCheck running to keep this on. It turns itself off when you unplug the \
+                                charger, or when your computer sleeps or restarts.";
+                    ui.add(egui::Label::new(txt(text, 15.0, p.muted)).wrap());
+                    ui.add_space(8.0);
+                    if secondary_button(ui, p, "Turn off", p.text).clicked() {
+                        self.tuner.stop();
+                    }
+                }
+            }
+            if let Some(s) = sh.latest.as_ref().filter(|s| s.dgpu_awake) {
+                let temp = s.dgpu_temp.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "–".into());
+                let watts = s.dgpu_power_w.map(|w| format!("using {w:.0} watts")).unwrap_or_else(|| "–".into());
+                ui.add_space(6.0);
+                let load = s.dgpu_util.unwrap_or(0.0);
+                ui.label(txt(format!("Right now: {temp} · {watts} · {load:.0}% busy"), 15.0, p.text));
+            }
+        });
+
+        for (title, undervolt) in [("Cooler and quieter (undervolt)", true), ("Steadier in games (overvolt)", false)] {
+            ui.add_space(14.0);
+            card(p).inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(bold(title, 17.0).color(p.text));
+                for profile in Profile::ALL.into_iter().filter(|x| x.is_undervolt() == undervolt) {
+                    let blocked = tune::is_blocked(profile, &sh.settings.gpu_failed);
+                    let about =
+                        if blocked { "Turned off: it caused a problem on your computer." } else { profile.about() };
+                    setting_row(ui, p, profile.level(), about, |ui| {
+                        let enabled = off && !blocked && !on_battery;
+                        ui.push_id(profile.id(), |ui| {
+                            let button = primary_button(ui, p, "Try it", enabled, vec2(110.0, 32.0), 15.0);
+                            if button.on_hover_text(profile.expert_note()).clicked() {
+                                self.confirm_tune = Some(profile);
+                            }
+                        });
+                    });
+                }
+            });
+        }
+
+        if off {
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if secondary_button(ui, p, "Set back to normal", p.text)
+                    .on_hover_text("Also undoes changes made by other apps")
+                    .clicked()
+                {
+                    let ctx = self.ctx.clone();
+                    self.tuner.reset(move || ctx.request_repaint());
+                }
+                if !sh.settings.gpu_failed.is_empty()
+                    && secondary_button(ui, p, "Allow turned-off options again", p.text).clicked()
+                {
+                    sh.settings.gpu_failed.clear();
+                    sh.settings.save();
+                }
+            });
+        }
     }
 
     // ------------------------------------------------------------ dialogs
     fn dialogs(&mut self, ctx: &egui::Context, p: &Pal, sh: &mut Shared) {
+        if let Some(profile) = self.confirm_tune {
+            let mut decision: Option<bool> = None;
+            let modal = egui::Modal::new(egui::Id::new("confirm-tune"))
+                .frame(card(p).inner_margin(Margin::same(22)))
+                .show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.label(
+                        bold(format!("Try {} for one minute?", profile.name().to_lowercase()), 19.0).color(p.text),
+                    );
+                    ui.add_space(8.0);
+                    let text =
+                        "Save your work first. Every graphics card is a little different, so a game could close or, \
+                                rarely, your computer could freeze. If that happens, restart it and everything is \
+                                back to normal.\n\nWindows will ask for permission: click Yes. Changing how your \
+                                graphics card runs may affect its warranty.";
+                    ui.add(egui::Label::new(txt(text, 15.0, p.muted)).wrap());
+                    if !profile.is_undervolt() {
+                        let text = "This gives your graphics card some extra power, so it may run a little warmer. It \
+                                    never goes above the limit set by the card's maker.";
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(txt(text, 15.0, p.muted)).wrap());
+                    }
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, p, "Try it", true, vec2(0.0, 34.0), 15.0).clicked() {
+                            decision = Some(true);
+                        }
+                        if secondary_button(ui, p, "Cancel", p.text).clicked() {
+                            decision = Some(false);
+                        }
+                    });
+                });
+            if modal.should_close() && decision.is_none() {
+                decision = Some(false);
+            }
+            if let Some(yes) = decision {
+                self.confirm_tune = None;
+                if yes {
+                    self.start_tuning(profile, sh);
+                }
+            }
+        }
         if let Some(fix) = self.confirm.clone() {
             let mut decision: Option<bool> = None;
             let modal = egui::Modal::new(egui::Id::new("confirm-fix"))
                 .frame(card(p).inner_margin(Margin::same(22)))
                 .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    ui.label(bold(&fix.label, 17.0).color(p.text));
+                    ui.set_width(440.0);
+                    ui.label(bold(&fix.label, 19.0).color(p.text));
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(txt(fix.confirm.as_deref().unwrap_or(""), 13.0, p.muted)).wrap());
+                    ui.add(egui::Label::new(txt(fix.confirm.as_deref().unwrap_or(""), 15.0, p.muted)).wrap());
                     ui.add_space(16.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, p, &fix.label, true, vec2(0.0, 34.0), 13.0).clicked() {
+                        if primary_button(ui, p, &fix.label, true, vec2(0.0, 34.0), 15.0).clicked() {
                             decision = Some(true);
                         }
                         if secondary_button(ui, p, "Cancel", p.text).clicked() {
@@ -1150,12 +1368,12 @@ impl App {
                 .frame(card(p).inner_margin(Margin::same(22)))
                 .show(ctx, |ui| {
                     ui.set_width(340.0);
-                    ui.label(bold("Delete all saved history?", 17.0).color(p.text));
+                    ui.label(bold("Delete all saved history?", 19.0).color(p.text));
                     ui.add_space(6.0);
-                    ui.label(txt("This can't be undone.", 13.0, p.muted));
+                    ui.label(txt("This can't be undone.", 15.0, p.muted));
                     ui.add_space(16.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, p, "Delete history", true, vec2(0.0, 34.0), 13.0).clicked() {
+                        if primary_button(ui, p, "Delete history", true, vec2(0.0, 34.0), 15.0).clicked() {
                             decision = Some(true);
                         }
                         if secondary_button(ui, p, "Cancel", p.text).clicked() {
@@ -1179,13 +1397,13 @@ impl App {
 fn tile(ui: &mut Ui, p: &Pal, label: &str, value: &str, fraction: Option<f32>, detail: &str, sev: u8) {
     card(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.set_min_height(112.0);
-        ui.label(bold(label.to_uppercase(), 11.0).color(p.muted));
+        ui.set_min_height(136.0);
+        ui.label(bold(label.to_uppercase(), 13.5).color(p.muted));
         ui.label(bold(value, 28.0).color(p.text));
         if let Some(f) = fraction {
             progress(ui, p, f, if sev >= YELLOW { p.sev[sev as usize] } else { p.accent });
         }
-        ui.add(egui::Label::new(txt(detail, 12.0, p.muted)).truncate());
+        ui.add(egui::Label::new(txt(detail, 14.0, p.muted)).wrap());
     });
 }
 
@@ -1202,17 +1420,17 @@ fn finding_card(ui: &mut Ui, p: &Pal, f: &Finding) -> Option<Fix> {
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
-                    ui.label(bold(SEV_WORD[sev], 11.0).color(p.sev[sev]));
+                    ui.label(bold(SEV_WORD[sev], 13.5).color(p.sev[sev]));
                 });
             ui.add_space(4.0);
-            ui.add(egui::Label::new(bold(&f.title, 15.0).color(p.text)).wrap());
-            ui.add(egui::Label::new(txt(&f.why, 13.0, p.muted)).wrap());
+            ui.add(egui::Label::new(bold(&f.title, 17.0).color(p.text)).wrap());
+            ui.add(egui::Label::new(txt(&f.why, 15.0, p.muted)).wrap());
             if !f.fixes.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for (i, fx) in f.fixes.iter().enumerate() {
                         let r = if i == 0 {
-                            primary_button(ui, p, &fx.label, true, vec2(0.0, 32.0), 13.0)
+                            primary_button(ui, p, &fx.label, true, vec2(0.0, 32.0), 15.0)
                         } else {
                             secondary_button(ui, p, &fx.label, p.text)
                         };
@@ -1264,15 +1482,15 @@ fn app_row(
 
     ui.horizontal(|ui| {
         // load dot
-        let (r, resp) = ui.allocate_exact_size(vec2(14.0, 34.0), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(14.0, 46.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 5.0, p.sev[load_sev as usize]);
         resp.on_hover_text(format!("{load_word} load"));
         ui.add_space(4.0);
 
-        let right_w = 330.0;
+        let right_w = 350.0;
         let name_w = (ui.available_width() - right_w).max(140.0);
-        ui.allocate_ui_with_layout(vec2(name_w, 38.0), Layout::top_down(Align::Min), |ui| {
-            ui.add(egui::Label::new(bold(friendly(&app.name), 14.0).color(p.text)).truncate());
+        ui.allocate_ui_with_layout(vec2(name_w, 46.0), Layout::top_down(Align::Min), |ui| {
+            ui.add(egui::Label::new(bold(friendly(&app.name), 16.0).color(p.text)).truncate());
             // plain-language details
             let mut bits = vec![];
             if sort != SortBy::Ram {
@@ -1290,29 +1508,29 @@ fn app_row(
             if sm.disk_mbps >= 5.0 {
                 bits.push(format!("busy disk ({:.0} MB/s)", sm.disk_mbps));
             }
-            ui.add(egui::Label::new(txt(bits.join("  ·  "), 12.0, p.muted)).truncate());
+            ui.add(egui::Label::new(txt(bits.join("  ·  "), 14.0, p.muted)).truncate());
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if crate::names::is_protected(&app.name) {
-                ui.add_sized(vec2(110.0, 28.0), egui::Label::new(txt("Part of Windows", 11.0, p.muted)));
+                ui.add_sized(vec2(130.0, 32.0), egui::Label::new(txt("Part of Windows", 13.5, p.muted)));
             } else {
-                let b = egui::Button::new(txt("Close", 12.0, p.text))
+                let b = egui::Button::new(txt("Close", 14.0, p.text))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .corner_radius(CornerRadius::same(8))
-                    .min_size(vec2(110.0, 28.0));
+                    .min_size(vec2(130.0, 32.0));
                 if ui.add(b).on_hover_text(format!("Close {} (asks first)", friendly(&app.name))).clicked() {
                     clicked = rules::kill_fix(app);
                 }
             }
             ui.add_space(10.0);
             // value + bar
-            ui.allocate_ui_with_layout(vec2(190.0, 34.0), Layout::top_down(Align::Max), |ui| {
+            ui.allocate_ui_with_layout(vec2(190.0, 38.0), Layout::top_down(Align::Max), |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(txt(unit, 11.0, p.muted));
-                        ui.label(bold(&value, 14.0).color(p.text));
+                        ui.label(txt(unit, 13.5, p.muted));
+                        ui.label(bold(&value, 16.0).color(p.text));
                     });
                 });
                 let (bar, _) = ui.allocate_exact_size(vec2(190.0, 6.0), Sense::hover());
@@ -1330,12 +1548,12 @@ fn app_row(
 fn setting_row(ui: &mut Ui, p: &Pal, title: &str, sub: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 240.0).max(200.0);
+        let w = (ui.available_width() - 280.0).max(200.0);
         ui.vertical(|ui| {
             ui.set_width(w);
-            ui.label(bold(title, 14.0).color(p.text));
+            ui.label(bold(title, 16.0).color(p.text));
             if !sub.is_empty() {
-                ui.add(egui::Label::new(txt(sub, 12.0, p.muted)).wrap());
+                ui.add(egui::Label::new(txt(sub, 14.0, p.muted)).wrap());
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), add);
@@ -1345,7 +1563,7 @@ fn setting_row(ui: &mut Ui, p: &Pal, title: &str, sub: &str, add: impl FnOnce(&m
 
 fn combo<T: PartialEq + Clone>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
     let current = options.iter().find(|(v, _)| v == value).map(|(_, l)| *l).unwrap_or("–");
-    egui::ComboBox::from_id_salt(id).selected_text(current).width(210.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(current).width(240.0).show_ui(ui, |ui| {
         for (v, label) in options {
             ui.selectable_value(value, v.clone(), *label);
         }
@@ -1380,8 +1598,11 @@ impl App {
                 return;
             }
             let _ = self.tx.send(Cmd::Stop);
+            end_gpu_trial(&mut sh);
             TRAY.with(|t| t.borrow_mut().take());
         }
+
+        self.follow_tuning(&mut sh);
 
         if self.last_tooltip.elapsed() > Duration::from_secs(2) {
             self.last_tooltip = Instant::now();
@@ -1397,7 +1618,7 @@ impl App {
 
         let p = pal(ctx.style().visuals.dark_mode);
         egui::SidePanel::left("nav")
-            .exact_width(220.0)
+            .exact_width(240.0)
             .resizable(false)
             .frame(Frame::new().fill(p.surface).inner_margin(Margin::symmetric(12, 0)))
             .show(ctx, |ui| self.sidebar(ui, &p, &sh));
@@ -1409,6 +1630,7 @@ impl App {
                     match self.page {
                         Page::Checkup => self.page_checkup(ui, &p, &mut sh),
                         Page::Live => self.page_live(ui, &p, &sh),
+                        Page::Tuning => self.page_tuning(ui, &p, &mut sh),
                         Page::History => self.page_history(ui, &p, &sh),
                         Page::Settings => self.page_settings(ui, &p, &mut sh),
                     }
@@ -1568,6 +1790,31 @@ mod tests {
         }
     }
 
+    /// Everything written on a tall screen, in lower case.
+    fn visible_text(app: &mut App) -> String {
+        fn collect(shape: &Shape, out: &mut String) {
+            match shape {
+                Shape::Text(t) => {
+                    out.push_str(&t.galley.job.text.to_lowercase());
+                    out.push('\n');
+                }
+                Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1080.0, 1600.0))),
+                ..Default::default()
+            };
+            let frame = app.ctx.clone().run(input, |ctx| app.draw(ctx));
+            out.clear();
+            frame.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
+        }
+        out
+    }
+
     #[test]
     fn all_pages_and_dialogs_render_headless() {
         let dir = std::env::temp_dir().join(format!("ld-ui-test-{}", std::process::id()));
@@ -1618,6 +1865,8 @@ mod tests {
             icon_tex,
             confirm: None,
             confirm_clear: false,
+            tuner: Tuner::default(),
+            confirm_tune: None,
             toast: Arc::new(Mutex::new(Some(("Closed Brave.".into(), Instant::now())))),
             hist_range: 1,
             start_hidden: false,
@@ -1631,7 +1880,7 @@ mod tests {
 
         for theme in ["dark", "light"] {
             apply_theme(&ctx, theme);
-            for page in [Page::Checkup, Page::Live, Page::History, Page::Settings] {
+            for page in [Page::Checkup, Page::Live, Page::Tuning, Page::History, Page::Settings] {
                 app.page = page;
                 render(&mut app, 3);
             }
@@ -1646,6 +1895,40 @@ mod tests {
                 render(&mut app, 2);
             }
         }
+        // GPU tuning in every state, on battery and plugged in
+        let profile = Profile::UndervoltMedium;
+        app.page = Page::Tuning;
+        for on_battery in [true, false] {
+            crate::engine::lock(&shared).latest.as_mut().unwrap().on_battery = on_battery;
+            for state in [
+                TuneState::Off,
+                TuneState::Busy("Working…"),
+                TuneState::Trial { profile, since: Instant::now() },
+                TuneState::On { profile },
+            ] {
+                app.tuner = Tuner::in_state(state);
+                render(&mut app, 2);
+            }
+        }
+        app.tuner = Tuner::default();
+        app.confirm_tune = Some(profile);
+        // No technical words on the page or in the dialog, in any state
+        for state in [TuneState::Off, TuneState::Trial { profile, since: Instant::now() }, TuneState::On { profile }] {
+            app.tuner = Tuner::in_state(state);
+            let words = visible_text(&mut app);
+            assert!(
+                words.contains("steadier in games (overvolt)") && words.contains("try it"),
+                "page not drawn: {words}"
+            );
+            for jargon in tune::JARGON {
+                assert!(!words.contains(jargon), "'{jargon}' in: {words}");
+            }
+        }
+        app.tuner = Tuner::default();
+        render(&mut app, 3);
+        assert_eq!(app.confirm_tune, Some(profile), "tuning must wait for the user");
+        assert!(matches!(app.tuner.state(), TuneState::Off));
+        app.confirm_tune = None;
         // empty states
         {
             let mut sh = crate::engine::lock(&shared);
@@ -1654,7 +1937,7 @@ mod tests {
             sh.history.events.clear();
             sh.latest = None;
         }
-        for page in [Page::Checkup, Page::Live, Page::History] {
+        for page in [Page::Checkup, Page::Live, Page::Tuning, Page::History] {
             app.page = page;
             render(&mut app, 2);
         }

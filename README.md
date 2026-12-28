@@ -53,6 +53,7 @@ and can't be closed from the app.
   - CPU, memory, GPU and power tiles, plus a 5-minute chart.
   - *What's using your computer*: one row per app with a load dot (light / moderate / heavy), a bar, plain details
     (memory, processes, ⚡ gaming GPU, busy disk) and a Close button. Sort by processor, memory, graphics or disk.
+- **GPU Tuning:** make an NVIDIA card cooler and quieter, or steadier in games (see below).
 - **History:** charts for 3 hours, 24 hours or 7 days; the apps that kept the computer busiest; and every problem
   the background monitor recorded.
 - **Settings:** background checks (every 15 minutes by default, from 1 minute to 1 hour), notifications,
@@ -61,13 +62,41 @@ and can't be closed from the app.
 Closing the window keeps the app running in the tray when that option is on. Left-click the tray icon to reopen
 it; right-click it for *Check now* and *Quit*.
 
+## GPU Tuning
+
+Makes an NVIDIA graphics card cooler and quieter, or steadier in games:
+
+- **Undervolt** (light, medium, strong): less voltage at every speed, plus a lower top speed. Usually cooler and
+  quieter.
+- **Overvolt** (light, medium): more voltage at every speed, for cards that are unstable in games. The maximum
+  voltage set by the card's maker is never raised.
+
+It works by shifting the card's voltage curve through NVIDIA's own driver library (NVML). Hover over a *Try it*
+button to see the exact numbers.
+
+How it stays safe:
+
+- Only these fixed levels exist, and the driver's own limits apply on top.
+- Each change is a 60-second trial that undoes itself unless you click *Keep it*.
+- A separate guard process restores factory settings if the card reaches 88°C, the charger is unplugged, the
+  computer slept, the driver restarts or gives an unexpected answer, or ThermCheck closes or crashes.
+- Nothing is applied at startup. A restart always clears the tuning.
+- A level that fails, or that was on trial when the computer crashed, is blocked.
+
+No software can promise that every card is stable at every level: a game or the computer may still freeze, so save
+your work before a trial.
+
+It needs an NVIDIA card (GTX 16 series or newer is likely to work), a recent driver and administrator permission,
+which Windows asks for each time. The rest of ThermCheck still runs without administrator rights. Processor voltage
+isn't supported: on Windows it needs a kernel driver, which would be a security risk.
+
 ## Command line
 
 | Option | What it does |
 |---|---|
 | *(none)* | Opens the window and runs a check-up |
 | `--tray` | Starts hidden in the system tray (used by "Start with Windows") |
-| `--page <name>` | Opens on a page: `checkup`, `live`, `history`, `settings` |
+| `--page <name>` | Opens on a page: `checkup`, `live`, `tuning`, `history`, `settings` |
 | `--probe` | Prints one snapshot and its findings to the console, without a window |
 | `--version`, `--help` | Prints the version, or all options |
 
@@ -129,6 +158,11 @@ Everything ends up in `dist\`. The tests cover:
 - settings and history files: round trips, upgrades, corruption and pruning
 - the fix buttons' safety checks: they refuse to close Windows processes, the app itself, or a reused process ID
 - the icon file, the crash log and command-line parsing
+- GPU tuning, on a simulated graphics card: limits, the trial, and restoring factory settings after heat, sleep,
+  crashes and driver errors
+- the real ThermCheck.exe on virtual NVIDIA cards ([`tests/virtual-gpu`](tests/virtual-gpu)): 56 cards from the
+  GTX 600 to the RTX 50 series, old drivers, and cards that overheat, crash or freeze. Runs on GitHub only, because
+  it installs a pretend NVIDIA driver
 - a headless render of every page and dialog in both themes
 
 The tests never close apps or change settings.
@@ -150,6 +184,8 @@ Tip: if the source folder is synced (OneDrive, Dropbox), put the build output el
 | `src/rules.rs` | Plain-language findings and fixes |
 | `src/fixes.rs` | What the fix buttons do |
 | `src/engine.rs` | Background thread: sampling, check-ups, monitor, notifications |
+| `src/tune.rs` | GPU tuning: levels, limits and the safety guard |
+| `src/tune_win.rs` | GPU tuning: NVML, the administrator process, events |
 | `src/storage.rs` | Settings, history, start with Windows |
 | `src/ui.rs` | egui window, tray icon, dialogs |
 | `src/names.rs` | Friendly app names, protected processes |
@@ -159,6 +195,8 @@ Tip: if the source folder is synced (OneDrive, Dropbox), put the build output el
 | `packaging/ThermCheck.iss` | Inno Setup installer script |
 | `packaging/install.ps1`, `uninstall.ps1` | Script-based install for the portable zip |
 | `build-release.ps1` | Checks, tests, builds and packages |
+| `tests/virtual-gpu/` | Virtual NVIDIA cards and the tests that use them |
+| `.github/workflows/virtual-gpus.yml` | Runs those tests on GitHub Actions |
 | `.github/workflows/build.yml` | The same build on GitHub Actions, plus draft releases from tags |
 
 ## License
