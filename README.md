@@ -194,7 +194,8 @@ Tip: if the source folder is synced (OneDrive, Dropbox), put the build output el
 | `build.rs` | Embeds the icon and version info in the exe |
 | `packaging/ThermCheck.iss` | Inno Setup installer script |
 | `packaging/install.ps1`, `uninstall.ps1` | Script-based install for the portable zip |
-| `build-release.ps1` | Checks, tests, builds and packages |
+| `packaging/scan.ps1` | Microsoft Defender scan of the finished files |
+| `build-release.ps1` | Checks, tests, builds, packages and scans |
 | `tests/virtual-gpu/` | Virtual NVIDIA cards and the tests that use them |
 | `.github/workflows/virtual-gpus.yml` | Runs those tests on GitHub Actions |
 | `.github/workflows/build.yml` | The same build on GitHub Actions, plus draft releases from tags |

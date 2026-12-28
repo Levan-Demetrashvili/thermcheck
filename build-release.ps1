@@ -10,6 +10,7 @@
     5. dist\ThermCheck-<version>\ with the exe, installer and README,
        plus dist\ThermCheck-<version>-win64.zip (portable) and
        dist\ThermCheck-<version>-setup.exe (Inno Setup 6), each with a SHA-256 checksum.
+    6. Microsoft Defender scan of the exe, zip and setup.exe
     Stops at the first failure. Never launches the app.
 
 .EXAMPLE
@@ -77,6 +78,9 @@ if ($iscc) {
 } else {
     Write-Warning 'Inno Setup 6 not found: skipping setup.exe (winget install JRSoftware.InnoSetup)'
 }
+
+Write-Host '==> Virus scan (Microsoft Defender)' -ForegroundColor Cyan
+& "$PSScriptRoot\packaging\scan.ps1" -Path (@((Join-Path $pkg 'ThermCheck.exe'), $zip, $setup) | Where-Object { $_ })
 
 $size = '{0:N1} MB' -f ((Get-Item (Join-Path $pkg 'ThermCheck.exe')).Length / 1MB)
 Write-Host ''
