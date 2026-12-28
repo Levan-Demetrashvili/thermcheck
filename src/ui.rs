@@ -22,7 +22,7 @@ use crate::rules::{self, Finding, Fix, OK, RED, YELLOW};
 use crate::sampler::{now_secs, SortBy};
 use crate::storage::{self, data_dir};
 use crate::tune::{self, Profile};
-use crate::tune_win::{State as TuneState, Tuner};
+use crate::tune_win::{Report, State as TuneState, Tuner};
 use crate::{fixes, icon, win};
 
 pub const APP_NAME: &str = "ThermCheck";
@@ -273,6 +273,8 @@ pub struct App {
     tuner: Tuner,
     confirm_tune: Option<Profile>,
     toast: Arc<Mutex<Option<(String, Instant)>>>,
+    /// Becomes a toast once the window is on screen (we may start in the tray)
+    pending_toast: RefCell<Option<String>>,
     hist_range: usize,
     start_hidden: bool,
     frame_no: u64,
@@ -401,6 +403,12 @@ fn end_gpu_trial(sh: &mut Shared) {
     }
 }
 
+/// Tuning ended. Called from the tuner's thread, because no frames are drawn
+/// while the window is hidden in the tray.
+fn record_tuning_end(shared: &SharedRef, r: &Report, settings: &std::path::Path) {
+    crate::engine::lock(shared).settings.end_gpu_tuning(r.block.map(Profile::id), settings);
+}
+
 fn request_check(shared: &SharedRef, tx: &Sender<Cmd>) {
     let mut sh = crate::engine::lock(shared);
     if !sh.checking {
@@ -449,12 +457,12 @@ impl App {
         if !start_hidden {
             request_check(&shared, &tx);
         }
-        let toast = {
+        let pending_toast = {
             let mut sh = crate::engine::lock(&shared);
             sh.settings.block_crashed_gpu_trial().then(|| {
                 sh.settings.save();
-                let msg = "Your computer or ThermCheck stopped while trying a graphics card option, so that option is now off.";
-                (msg.to_string(), Instant::now())
+                "Your computer or ThermCheck stopped while trying a graphics card option, so that option is now off."
+                    .to_string()
             })
         };
         App {
@@ -475,7 +483,8 @@ impl App {
             confirm_clear: false,
             tuner: Tuner::default(),
             confirm_tune: None,
-            toast: Arc::new(Mutex::new(toast)),
+            toast: Arc::default(),
+            pending_toast: RefCell::new(pending_toast),
             hist_range: 1,
             start_hidden,
             frame_no: 0,
@@ -556,8 +565,18 @@ impl App {
         });
     }
 
+    /// False while starting hidden: the first two frames are drawn before the window goes away.
+    fn on_screen(&self) -> bool {
+        !self.start_hidden || (self.frame_no > 2 && win::window_visible(self.hwnd.load(Ordering::Relaxed)))
+    }
+
     /// Result of the last fix, shown for 7 seconds.
     fn show_toast(&self, ui: &mut Ui, p: &Pal) {
+        if self.on_screen() {
+            if let Some(msg) = self.pending_toast.take() {
+                self.set_toast(msg);
+            }
+        }
         let Some((msg, at)) = crate::engine::lock(&self.toast).clone() else { return };
         if at.elapsed() >= Duration::from_secs(7) {
             return;
@@ -1144,10 +1163,6 @@ impl App {
     /// Every frame: pick up what happened in the guard process.
     fn follow_tuning(&mut self, sh: &mut Shared) {
         if let Some(r) = self.tuner.take_report() {
-            if let Some(p) = r.block {
-                sh.settings.block_gpu_level(p.id());
-                sh.settings.save();
-            }
             self.set_toast(r.message);
         }
         if matches!(self.tuner.state(), TuneState::Off | TuneState::On { .. }) {
@@ -1157,14 +1172,20 @@ impl App {
 
     fn start_tuning(&self, profile: Profile, sh: &mut Shared) {
         // Saved before anything changes, so even a sudden power-off is noticed next time
-        sh.settings.gpu_trial = Some(profile.id().into());
-        sh.settings.save();
+        let path = storage::settings_path();
+        if let Err(e) = sh.settings.begin_gpu_trial(profile.id(), &path) {
+            crate::log::error(&format!("tuning not started, couldn't save settings: {e}"));
+            self.set_toast("ThermCheck couldn't save its settings, so nothing was changed. Please try again.".into());
+            return;
+        }
+        let shared = self.shared.clone();
         let ctx = self.ctx.clone();
         let notify = sh.settings.notify;
         self.tuner.start(
             profile,
             move || ctx.request_repaint(),
             move |r| {
+                record_tuning_end(&shared, r, &path);
                 if r.failed && notify {
                     let _ = notify_rust::Notification::new()
                         .appname(APP_NAME)
@@ -1868,6 +1889,7 @@ mod tests {
             tuner: Tuner::default(),
             confirm_tune: None,
             toast: Arc::new(Mutex::new(Some(("Closed Brave.".into(), Instant::now())))),
+            pending_toast: RefCell::default(),
             hist_range: 1,
             start_hidden: false,
             frame_no: 0,
@@ -1953,6 +1975,28 @@ mod tests {
         assert!(app.confirm_clear);
         // settings were not changed just by rendering
         assert_eq!(crate::engine::lock(&shared).settings, Settings::default());
+
+        // a message from startup waits while the window is hidden in the tray ...
+        app.confirm_clear = false;
+        app.page = Page::Tuning;
+        app.start_hidden = true;
+        *app.pending_toast.borrow_mut() = Some("Stopped last time.".into());
+        assert!(!visible_text(&mut app).contains("stopped last time"));
+        assert!(app.pending_toast.borrow().is_some(), "used up while nobody could see it");
+        // ... and shows once it is on screen
+        app.start_hidden = false;
+        assert!(visible_text(&mut app).contains("stopped last time"));
+
+        // how tuning ended is saved without drawing a frame
+        let path = dir.join("settings.json");
+        for block in [None, Some(profile)] {
+            crate::engine::lock(&shared).settings.begin_gpu_trial(profile.id(), &path).unwrap();
+            assert_eq!(Settings::load_from(&path).gpu_trial.as_deref(), Some(profile.id()));
+            record_tuning_end(&shared, &Report { message: String::new(), failed: true, block }, &path);
+            let saved = Settings::load_from(&path);
+            assert_eq!(saved.gpu_trial, None);
+            assert_eq!(tune::is_blocked(profile, &saved.gpu_failed), block.is_some());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

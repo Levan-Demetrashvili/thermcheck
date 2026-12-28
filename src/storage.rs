@@ -1,8 +1,8 @@
 //! Settings (JSON) and history (JSON lines), stored in %APPDATA%\ThermCheck.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,10 @@ pub fn data_dir() -> PathBuf {
     let dir = base.join("ThermCheck");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+pub fn settings_path() -> PathBuf {
+    data_dir().join("settings.json")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -62,7 +66,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        Self::load_from(&data_dir().join("settings.json"))
+        Self::load_from(&settings_path())
     }
 
     /// Load (and upgrade, saving the upgrade) settings from a file.
@@ -70,7 +74,7 @@ impl Settings {
         let text = fs::read_to_string(path).ok();
         let (s, migrated) = Self::parse(text.as_deref());
         if migrated {
-            s.save_to(path);
+            s.save_logged(path);
         }
         s
     }
@@ -105,25 +109,51 @@ impl Settings {
         true
     }
 
+    /// Remember on disk that a trial is about to start. On an error the trial must
+    /// not start: a crash during it would go unnoticed.
+    pub fn begin_gpu_trial(&mut self, id: &str, path: &Path) -> io::Result<()> {
+        self.gpu_trial = Some(id.into());
+        let saved = self.save_to(path);
+        if saved.is_err() {
+            self.gpu_trial = None;
+        }
+        saved
+    }
+
+    /// Tuning ended and the app is still here to say so: forget the trial, and
+    /// block the level if it was at fault.
+    pub fn end_gpu_tuning(&mut self, block: Option<&str>, path: &Path) {
+        let was_trial = self.gpu_trial.take().is_some();
+        if let Some(id) = block {
+            self.block_gpu_level(id);
+        }
+        if was_trial || block.is_some() {
+            self.save_logged(path);
+        }
+    }
+
     pub fn save(&self) {
-        self.save_to(&data_dir().join("settings.json"));
+        self.save_logged(&settings_path());
+    }
+
+    /// For saves where carrying on is fine if the disk refuses.
+    fn save_logged(&self, path: &Path) {
+        if let Err(e) = self.save_to(path) {
+            crate::log::error(&format!("couldn't save settings: {e}"));
+        }
     }
 
     /// Write atomically: a temp file renamed over the old one, so a crash
     /// mid-write never leaves a half-written settings file.
-    pub fn save_to(&self, path: &std::path::Path) {
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
         let tmp = path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            // Flushed to the disk itself, so it survives the computer freezing right after
-            let write = || -> std::io::Result<()> {
-                let mut f = File::create(&tmp)?;
-                f.write_all(json.as_bytes())?;
-                f.sync_all()
-            };
-            if write().is_ok() {
-                let _ = fs::rename(&tmp, path);
-            }
-        }
+        let json = serde_json::to_string_pretty(self)?;
+        // Flushed to the disk itself, so it survives the computer freezing right after
+        let mut f = File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        drop(f); // Windows won't rename an open file
+        fs::rename(&tmp, path)
     }
 }
 
@@ -355,6 +385,15 @@ mod tests {
     }
 
     #[test]
+    fn a_trial_that_cannot_be_remembered_is_refused() {
+        // the folder doesn't exist, so the save fails
+        let path = std::env::temp_dir().join(format!("ld-missing-{}", std::process::id())).join("settings.json");
+        let mut s = Settings::default();
+        assert!(s.begin_gpu_trial("undervolt-light", &path).is_err());
+        assert_eq!(s, Settings::default(), "nothing started, so nothing to remember");
+    }
+
+    #[test]
     fn default_check_is_every_15_minutes() {
         assert_eq!(Settings::default().check_minutes, 15);
         assert_eq!(Settings::parse(None), (Settings::default(), false));
@@ -426,7 +465,7 @@ mod tests {
         let dir = temp_dir("settings");
         let path = dir.join("settings.json");
         let s = Settings { check_minutes: 30, sensitivity: "strict".into(), notify: false, ..Settings::default() };
-        s.save_to(&path);
+        s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
         assert!(!path.with_extension("json.tmp").exists(), "temp file is renamed away");
         // a missing or broken file falls back to defaults

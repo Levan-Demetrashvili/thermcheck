@@ -451,6 +451,11 @@ pub fn show_window(hwnd: isize) {
     }
 }
 
+pub fn window_visible(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    hwnd != 0 && unsafe { IsWindowVisible(hwnd as *mut c_void) != 0 }
+}
+
 pub fn hide_window(hwnd: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
     if hwnd != 0 {

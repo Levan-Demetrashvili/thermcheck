@@ -409,6 +409,19 @@ fn follow(guard: &Handle, events: &Events, frozen_after: u32, on_applied: impl F
     exit_code(guard)
 }
 
+/// How long "Set back to normal" may take once Windows has given permission.
+const RESET_TIMEOUT_MS: u32 = 20_000;
+
+/// Wait for a process to end. `None` if it crashed, or is still busy after
+/// `timeout_ms` (which happens when the graphics driver itself hangs).
+fn wait_for_end(process: &Handle, timeout_ms: u32) -> Option<End> {
+    if process.signaled(timeout_ms) {
+        exit_code(process)
+    } else {
+        None
+    }
+}
+
 /// What to tell the user when the guard has ended. `None` means it crashed or was killed.
 fn report(end: Option<End>, profile: Option<Profile>) -> Report {
     let end = end.unwrap_or(End::ResetFailed);
@@ -517,10 +530,7 @@ impl Tuner {
         let me = self.clone();
         std::thread::spawn(move || {
             let r = match launch_admin("--gpu-tune-reset") {
-                Launch::Started(p) => {
-                    while !p.signaled(1000) {}
-                    report(exit_code(&p), None)
-                }
+                Launch::Started(p) => report(wait_for_end(&p, RESET_TIMEOUT_MS), None),
                 Launch::Declined => Report {
                     message: "You didn't give permission, so nothing was changed.".into(),
                     failed: true,
@@ -623,6 +633,15 @@ mod tests {
         let mut began = false;
         assert_eq!(follow(&own_process(), &events, 3, || began = true), None);
         assert!(began && events.stop.signaled(0));
+    }
+
+    #[test]
+    fn a_frozen_reset_gives_up_and_asks_for_a_restart() {
+        // our own process stands in for a reset that never ends
+        let end = wait_for_end(&own_process(), 50);
+        assert_eq!(end, None);
+        let r = report(end, None);
+        assert!(r.failed && r.block.is_none() && r.message.contains("restart"));
     }
 
     #[test]
