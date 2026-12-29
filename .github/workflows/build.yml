@@ -75,15 +75,20 @@ jobs:
       # that this file isn't flagged itself.
       - name: Update Defender and prove that it detects
         run: |
-          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $defender -SignatureUpdate
           if ($LASTEXITCODE) { throw "Defender update failed (exit $LASTEXITCODE)" }
-          $test = Join-Path $env:RUNNER_TEMP 'eicar.txt'
+          $test = Join-Path $env:RUNNER_TEMP 'scan-test.txt'
           $text = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-' + 'ANTIVIRUS-TEST-FILE!$H+H*'
           [IO.File]::WriteAllText($test, $text)
-          $caught = $false
-          try { ./packaging/scan.ps1 -Path $test } catch { $caught = "$_" -like '*found a threat*' }
+          # A failed scan has the same exit code as a detection, so look for the threat's name
+          $output = & $defender -Scan -ScanType 3 -File $test -DisableRemediation | Out-String
+          Write-Host $output
+          $refused = $false
+          try { ./packaging/scan.ps1 -Path $test } catch { $refused = $true }
           Remove-Item $test -ErrorAction SilentlyContinue
-          if (-not $caught) { throw 'Defender did not detect the test file' }
+          if ($output -notmatch 'EICAR') { throw 'Defender did not detect the test file' }
+          if (-not $refused) { throw 'scan.ps1 accepted the test file' }
           exit 0
 
       - name: Check, test, build and package

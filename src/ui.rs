@@ -1170,9 +1170,8 @@ impl App {
         }
     }
 
-    fn start_tuning(&self, profile: Profile, sh: &mut Shared) {
+    fn start_tuning(&self, profile: Profile, sh: &mut Shared, path: std::path::PathBuf) {
         // Saved before anything changes, so even a sudden power-off is noticed next time
-        let path = storage::settings_path();
         if let Err(e) = sh.settings.begin_gpu_trial(profile.id(), &path) {
             crate::log::error(&format!("tuning not started, couldn't save settings: {e}"));
             self.set_toast("ThermCheck couldn't save its settings, so nothing was changed. Please try again.".into());
@@ -1350,7 +1349,7 @@ impl App {
             if let Some(yes) = decision {
                 self.confirm_tune = None;
                 if yes {
-                    self.start_tuning(profile, sh);
+                    self.start_tuning(profile, sh, storage::settings_path());
                 }
             }
         }
@@ -1986,6 +1985,14 @@ mod tests {
         // ... and shows once it is on screen
         app.start_hidden = false;
         assert!(visible_text(&mut app).contains("stopped last time"));
+
+        // a trial that can't be remembered doesn't start (the folder doesn't exist)
+        {
+            let mut sh = crate::engine::lock(&shared);
+            app.start_tuning(profile, &mut sh, dir.join("missing").join("settings.json"));
+            assert_eq!(sh.settings.gpu_trial, None);
+        }
+        assert!(matches!(app.tuner.state(), TuneState::Off), "started without a saved marker");
 
         // how tuning ended is saved without drawing a frame
         let path = dir.join("settings.json");
