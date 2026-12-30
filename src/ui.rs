@@ -1950,6 +1950,14 @@ mod tests {
         assert_eq!(app.confirm_tune, Some(profile), "tuning must wait for the user");
         assert!(matches!(app.tuner.state(), TuneState::Off));
         app.confirm_tune = None;
+        // While off, don't offer tuning or a reset on an unsupported card.
+        crate::engine::lock(&shared).latest.as_mut().unwrap().dgpu_name = Some("AMD Radeon RX 7800 XT".into());
+        let words = visible_text(&mut app);
+        assert!(words.contains("nvidia graphics cards only"));
+        assert!(words.contains("amd radeon rx 7800 xt"));
+        assert!(!words.contains("try it"));
+        assert!(!words.contains("set back to normal"));
+
         // empty states
         {
             let mut sh = crate::engine::lock(&shared);

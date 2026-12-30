@@ -394,6 +394,41 @@ mod tests {
     }
 
     #[test]
+    fn rename_failure_refuses_a_trial_even_when_the_temp_file_can_be_written() {
+        let dir = temp_dir("trial-rename-failure");
+        let path = dir.join("settings.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("sentinel"), "original").unwrap();
+        let mut s = Settings::default();
+
+        assert!(s.begin_gpu_trial("undervolt-light", &path).is_err());
+        assert!(path.with_extension("json.tmp").is_file(), "fixture must reach the rename step");
+        assert_eq!(s, Settings::default());
+        assert_eq!(fs::read_to_string(path.join("sentinel")).unwrap(), "original");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_fault_after_the_trial_marker_is_cleared_still_blocks_the_level_on_disk() {
+        let dir = temp_dir("kept-tuning-fault");
+        let path = dir.join("settings.json");
+        let mut s = Settings { check_minutes: 30, ..Settings::default() };
+
+        s.begin_gpu_trial("overvolt-light", &path).unwrap();
+        s.end_gpu_tuning(None, &path); // The user kept the trial, so it is no longer pending.
+        let kept = Settings::load_from(&path);
+        assert_eq!(kept.gpu_trial, None);
+        assert!(kept.gpu_failed.is_empty());
+
+        s.end_gpu_tuning(Some("overvolt-light"), &path);
+        let saved = Settings::load_from(&path);
+        assert_eq!(saved.gpu_trial, None);
+        assert_eq!(saved.gpu_failed, ["overvolt-light"]);
+        assert_eq!(saved.check_minutes, 30);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn default_check_is_every_15_minutes() {
         assert_eq!(Settings::default().check_minutes, 15);
         assert_eq!(Settings::parse(None), (Settings::default(), false));

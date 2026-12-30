@@ -626,6 +626,43 @@ mod tests {
     }
 
     #[test]
+    fn a_new_session_clears_signals_left_by_the_previous_guard() {
+        let pid = 4_000_000_006;
+        let old = Events::create(pid).unwrap();
+        for signal in [&old.applied, &old.keep, &old.stop] {
+            signal.set();
+            assert!(signal.signaled(0));
+        }
+
+        // Keep the old handles alive so the new session reopens the same events.
+        let new = Events::create(pid).unwrap();
+        assert!(!new.applied.signaled(0));
+        assert!(!new.keep.signaled(0));
+        assert!(!new.stop.signaled(0));
+    }
+
+    #[test]
+    fn keeping_and_stopping_a_trial_notify_the_guard_and_update_the_ui_state() {
+        let (events, guard) = session(4_000_000_007, own_process());
+        let profile = Profile::OvervoltLight;
+        let tuner = Tuner::in_state(State::Trial { profile, since: Instant::now() });
+        lock(&tuner.0).events = Some(Arc::new(events));
+
+        tuner.keep();
+        assert!(guard.kept());
+        assert!(!guard.stop_requested());
+        assert!(matches!(tuner.state(), State::On { profile: active } if active == profile));
+
+        tuner.stop();
+        assert!(guard.stop_requested());
+        assert!(matches!(tuner.state(), State::Busy(_)));
+        tuner.finish(report(Some(End::Stopped), Some(profile)));
+        assert!(matches!(tuner.state(), State::Off));
+        assert!(!tuner.take_report().unwrap().failed);
+        assert!(tuner.take_report().is_none());
+    }
+
+    #[test]
     fn a_frozen_guard_is_noticed_and_told_to_stop() {
         // our own process stands in for a guard that never ends
         let events = Events::create(4_000_000_005).unwrap();

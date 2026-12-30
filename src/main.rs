@@ -209,6 +209,15 @@ mod tests {
     }
 
     #[test]
+    fn tuning_parses_the_full_unsigned_process_id_without_truncating() {
+        let profile = tune::Profile::OvervoltMedium;
+        let max = u32::MAX.to_string();
+        let overflow = (u64::from(u32::MAX) + 1).to_string();
+        assert_eq!(parse(&["--gpu-tune", profile.id(), &max]), Ok(Cli::GpuTune { profile, app_pid: u32::MAX }));
+        assert_eq!(parse(&["--gpu-tune", profile.id(), &overflow]).unwrap_err(), "--gpu-tune needs a process ID");
+    }
+
+    #[test]
     fn bad_args_are_rejected_with_a_reason() {
         assert!(parse(&["--page"]).unwrap_err().contains("needs a page"));
         assert!(parse(&["--page", "nope"]).unwrap_err().contains("unknown page"));

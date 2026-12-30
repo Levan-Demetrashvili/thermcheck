@@ -612,6 +612,20 @@ mod tests {
     }
 
     #[test]
+    fn plans_accept_driver_boundaries_but_refuse_outside_them() {
+        let low = Limits { min_shift: -45, max_shift: 45, max_clock: 300 };
+        for p in [Profile::UndervoltLight, Profile::OvervoltLight] {
+            assert!(plan(p, &low).is_ok(), "{p:?}: exact offset and clock limits");
+            assert!(plan(p, &Limits { max_clock: 6000, ..low }).is_ok());
+            for max_clock in [299, 6001] {
+                assert_eq!(plan(p, &Limits { max_clock, ..low }), Err(End::Unsupported));
+            }
+        }
+        assert_eq!(plan(Profile::UndervoltLight, &Limits { max_shift: 44, ..low }), Err(End::Unsupported));
+        assert_eq!(plan(Profile::OvervoltLight, &Limits { min_shift: -44, ..low }), Err(End::Unsupported));
+    }
+
+    #[test]
     fn unconfirmed_changes_are_undone_after_the_trial() {
         for p in Profile::ALL {
             let gpu = SimGpu::default();
@@ -722,6 +736,19 @@ mod tests {
     }
 
     #[test]
+    fn one_keep_signal_is_enough_to_outlast_the_trial() {
+        let gpu = SimGpu::default();
+        let stop_at = TRIAL_MS + 2 * POLL_MS;
+        let s = SimSession::new(|s, now| {
+            s.keep.set(now == TRIAL_MS - POLL_MS);
+            s.stop.set(now == stop_at);
+        });
+        assert_eq!(guard(&gpu, &s, Profile::UndervoltLight), End::Stopped);
+        assert_eq!(s.now.get(), stop_at);
+        assert!(gpu.is_factory());
+    }
+
+    #[test]
     fn reset_retries_and_reports_honestly() {
         let gpu = SimGpu::default();
         gpu.shift.set(90);
@@ -736,6 +763,18 @@ mod tests {
         });
         assert_eq!(guard(&gpu, &s, Profile::UndervoltLight), End::ResetFailed);
         assert!(gpu.cap.get().is_some(), "the speed cap stays while the curve is still shifted");
+    }
+
+    #[test]
+    fn reset_preserves_the_cap_when_the_driver_silently_ignores_the_reset() {
+        let gpu = SimGpu::default();
+        let s = SimSession::new(|s, _| {
+            gpu.ignore_shift.set(true);
+            s.stop.set(true);
+        });
+        assert_eq!(guard(&gpu, &s, Profile::UndervoltLight), End::ResetFailed);
+        assert_ne!(gpu.shift.get(), 0);
+        assert!(gpu.cap.get().is_some(), "the shifted curve must still be capped");
     }
 
     #[test]
