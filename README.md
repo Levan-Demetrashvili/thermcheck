@@ -6,11 +6,12 @@
 **Why is my laptop or PC slow, hot or loud?** ThermCheck answers that in plain words and offers one-click fixes.
 
 It's a small, native Windows app written in Rust, for laptops and desktop PCs running Windows 10 or 11. On
-gaming laptops it also watches what matters most there: which GPU is awake, the power mode and battery drain.
+gaming laptops it also watches what matters most there: which GPU is awake, the power mode and battery drain. It can
+also [undervolt or overvolt an NVIDIA graphics card](#gpu-tuning), with automatic safety limits.
 
 ## Download and install
 
-1. Open the [**Releases**](../../releases/latest) page and download `ThermCheck-1.0.0-setup.exe`.
+1. Open the [**Releases**](../../releases/latest) page and download `ThermCheck-1.2.0-setup.exe`.
 2. Run it. No administrator rights are needed: it installs for your user only, in
    `%LOCALAPPDATA%\Programs\ThermCheck`, and adds a Start menu shortcut (a desktop shortcut is optional).
 3. To remove it, go to *Settings → Apps → ThermCheck → Uninstall*. You'll be asked whether to keep your
@@ -23,10 +24,10 @@ Running a newer setup.exe upgrades in place and keeps your settings.
 > run. Click *More info → Run anyway*. Each download has a `.sha256` file you can use to check that it wasn't
 > changed:
 > ```powershell
-> (Get-FileHash .\ThermCheck-1.0.0-setup.exe -Algorithm SHA256).Hash
+> (Get-FileHash .\ThermCheck-1.2.0-setup.exe -Algorithm SHA256).Hash
 > ```
 
-**Portable version:** `ThermCheck-1.0.0-win64.zip` holds the same exe. Unzip it and run `ThermCheck.exe`
+**Portable version:** `ThermCheck-1.2.0-win64.zip` holds the same exe. Unzip it and run `ThermCheck.exe`
 directly, or run `install.cmd` for a script-based install.
 
 **Requirements:** 64-bit Windows 10 or 11.
@@ -81,14 +82,16 @@ How it stays safe:
 - A separate guard process restores factory settings if the card reaches 88°C, the charger is unplugged, the
   computer slept, the driver restarts or gives an unexpected answer, or ThermCheck closes or crashes.
 - Nothing is applied at startup. A restart always clears the tuning.
-- A level that fails, or that was on trial when the computer crashed, is blocked.
+- A level that fails, or that was on trial when the computer crashed, is blocked, along with any stronger one of the
+  same kind.
 
 No software can promise that every card is stable at every level: a game or the computer may still freeze, so save
 your work before a trial.
 
-It needs an NVIDIA card (GTX 16 series or newer is likely to work), a recent driver and administrator permission,
-which Windows asks for each time. The rest of ThermCheck still runs without administrator rights. Processor voltage
-isn't supported: on Windows it needs a kernel driver, which would be a security risk.
+It needs an NVIDIA card (GTX 16 series or newer is likely to work), a recent driver, the charger plugged in (on
+laptops) and administrator permission, which Windows asks for each time. The rest of ThermCheck still runs without
+administrator rights. Processor voltage isn't supported: on Windows it needs a kernel driver, which would be a
+security risk.
 
 ## Command line
 
@@ -146,7 +149,7 @@ cargo run --release
 ```
 
 Full release (format check, clippy with warnings as errors, all unit tests, optimized build, zip and setup.exe,
-each with a SHA-256 checksum). It stops at the first failure:
+each with a SHA-256 checksum, then a Microsoft Defender scan of the finished files). It stops at the first failure:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build-release.ps1
@@ -167,9 +170,10 @@ Everything ends up in `dist\`. The tests cover:
 
 The tests never close apps or change settings.
 
-GitHub Actions runs the same script on every push ([`build.yml`](.github/workflows/build.yml)). The built
-files can be downloaded from each run's *Artifacts* section. Pushing a version tag (for example `v1.1`) also
-creates a **draft** release with the files attached; check it on the Releases page, then publish it.
+GitHub Actions runs the same script on every pull request and every push to `master`
+([`build.yml`](.github/workflows/build.yml)). The built files can be downloaded from each run's *Artifacts*
+section. Pushing a version tag (for example `v1.2.0`) also creates a **draft** release with the files attached; check
+it on the Releases page, then publish it.
 
 Tip: if the source folder is synced (OneDrive, Dropbox), put the build output elsewhere with a local
 `.cargo/config.toml` (it's git-ignored), containing `[build]` and `target-dir = "C:/path/outside/sync"`.
