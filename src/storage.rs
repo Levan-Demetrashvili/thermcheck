@@ -1,8 +1,8 @@
 //! Settings (JSON) and history (JSON lines), stored in %APPDATA%\ThermCheck.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,10 @@ pub fn data_dir() -> PathBuf {
     let dir = base.join("ThermCheck");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+pub fn settings_path() -> PathBuf {
+    data_dir().join("settings.json")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -31,6 +35,10 @@ pub struct Settings {
     /// system / light / dark
     pub appearance: String,
     pub keep_days: u32,
+    /// GPU tuning levels that failed on this computer (see `tune::is_blocked`)
+    pub gpu_failed: Vec<String>,
+    /// GPU tuning level on trial right now. Still here at the next start = the computer crashed.
+    pub gpu_trial: Option<String>,
     /// Settings format; files without it predate the 15-minute default.
     #[serde(default)]
     pub version: u32,
@@ -50,13 +58,15 @@ impl Default for Settings {
             close_to_tray: true,
             appearance: "system".into(),
             keep_days: 14,
+            gpu_failed: vec![],
+            gpu_trial: None,
         }
     }
 }
 
 impl Settings {
     pub fn load() -> Self {
-        Self::load_from(&data_dir().join("settings.json"))
+        Self::load_from(&settings_path())
     }
 
     /// Load (and upgrade, saving the upgrade) settings from a file.
@@ -64,7 +74,7 @@ impl Settings {
         let text = fs::read_to_string(path).ok();
         let (s, migrated) = Self::parse(text.as_deref());
         if migrated {
-            s.save_to(path);
+            s.save_logged(path);
         }
         s
     }
@@ -85,19 +95,65 @@ impl Settings {
         (s, true)
     }
 
+    pub fn block_gpu_level(&mut self, id: &str) {
+        if !self.gpu_failed.iter().any(|f| f == id) {
+            self.gpu_failed.push(id.to_string());
+        }
+    }
+
+    /// A trial that never finished means the computer or the app crashed during
+    /// it: block that level. Returns true if that happened.
+    pub fn block_crashed_gpu_trial(&mut self) -> bool {
+        let Some(id) = self.gpu_trial.take() else { return false };
+        self.block_gpu_level(&id);
+        true
+    }
+
+    /// Remember on disk that a trial is about to start. On an error the trial must
+    /// not start: a crash during it would go unnoticed.
+    pub fn begin_gpu_trial(&mut self, id: &str, path: &Path) -> io::Result<()> {
+        self.gpu_trial = Some(id.into());
+        let saved = self.save_to(path);
+        if saved.is_err() {
+            self.gpu_trial = None;
+        }
+        saved
+    }
+
+    /// Tuning ended and the app is still here to say so: forget the trial, and
+    /// block the level if it was at fault.
+    pub fn end_gpu_tuning(&mut self, block: Option<&str>, path: &Path) {
+        let was_trial = self.gpu_trial.take().is_some();
+        if let Some(id) = block {
+            self.block_gpu_level(id);
+        }
+        if was_trial || block.is_some() {
+            self.save_logged(path);
+        }
+    }
+
     pub fn save(&self) {
-        self.save_to(&data_dir().join("settings.json"));
+        self.save_logged(&settings_path());
+    }
+
+    /// For saves where carrying on is fine if the disk refuses.
+    fn save_logged(&self, path: &Path) {
+        if let Err(e) = self.save_to(path) {
+            crate::log::error(&format!("couldn't save settings: {e}"));
+        }
     }
 
     /// Write atomically: a temp file renamed over the old one, so a crash
     /// mid-write never leaves a half-written settings file.
-    pub fn save_to(&self, path: &std::path::Path) {
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
         let tmp = path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, path);
-            }
-        }
+        let json = serde_json::to_string_pretty(self)?;
+        // Flushed to the disk itself, so it survives the computer freezing right after
+        let mut f = File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        drop(f); // Windows won't rename an open file
+        fs::rename(&tmp, path)
     }
 }
 
@@ -318,6 +374,61 @@ mod tests {
     }
 
     #[test]
+    fn crashed_gpu_trial_blocks_that_level() {
+        let mut s = Settings::default();
+        assert!(!s.block_crashed_gpu_trial());
+        for _ in 0..2 {
+            s.gpu_trial = Some("undervolt-medium".into());
+            assert!(s.block_crashed_gpu_trial());
+        }
+        assert_eq!((s.gpu_trial, s.gpu_failed), (None, vec!["undervolt-medium".to_string()]));
+    }
+
+    #[test]
+    fn a_trial_that_cannot_be_remembered_is_refused() {
+        // the folder doesn't exist, so the save fails
+        let path = std::env::temp_dir().join(format!("ld-missing-{}", std::process::id())).join("settings.json");
+        let mut s = Settings::default();
+        assert!(s.begin_gpu_trial("undervolt-light", &path).is_err());
+        assert_eq!(s, Settings::default(), "nothing started, so nothing to remember");
+    }
+
+    #[test]
+    fn rename_failure_refuses_a_trial_even_when_the_temp_file_can_be_written() {
+        let dir = temp_dir("trial-rename-failure");
+        let path = dir.join("settings.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("sentinel"), "original").unwrap();
+        let mut s = Settings::default();
+
+        assert!(s.begin_gpu_trial("undervolt-light", &path).is_err());
+        assert!(path.with_extension("json.tmp").is_file(), "fixture must reach the rename step");
+        assert_eq!(s, Settings::default());
+        assert_eq!(fs::read_to_string(path.join("sentinel")).unwrap(), "original");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_fault_after_the_trial_marker_is_cleared_still_blocks_the_level_on_disk() {
+        let dir = temp_dir("kept-tuning-fault");
+        let path = dir.join("settings.json");
+        let mut s = Settings { check_minutes: 30, ..Settings::default() };
+
+        s.begin_gpu_trial("overvolt-light", &path).unwrap();
+        s.end_gpu_tuning(None, &path); // The user kept the trial, so it is no longer pending.
+        let kept = Settings::load_from(&path);
+        assert_eq!(kept.gpu_trial, None);
+        assert!(kept.gpu_failed.is_empty());
+
+        s.end_gpu_tuning(Some("overvolt-light"), &path);
+        let saved = Settings::load_from(&path);
+        assert_eq!(saved.gpu_trial, None);
+        assert_eq!(saved.gpu_failed, ["overvolt-light"]);
+        assert_eq!(saved.check_minutes, 30);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn default_check_is_every_15_minutes() {
         assert_eq!(Settings::default().check_minutes, 15);
         assert_eq!(Settings::parse(None), (Settings::default(), false));
@@ -389,7 +500,7 @@ mod tests {
         let dir = temp_dir("settings");
         let path = dir.join("settings.json");
         let s = Settings { check_minutes: 30, sensitivity: "strict".into(), notify: false, ..Settings::default() };
-        s.save_to(&path);
+        s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
         assert!(!path.with_extension("json.tmp").exists(), "temp file is renamed away");
         // a missing or broken file falls back to defaults

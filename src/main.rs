@@ -4,7 +4,7 @@
 //!
 //! Usage:  ThermCheck.exe            open the window
 //!         ThermCheck.exe --tray     start hidden in the system tray
-//!         ThermCheck.exe --page live   open on a page (checkup, live, history, settings)
+//!         ThermCheck.exe --page live   open on a page (checkup, live, tuning, history, settings)
 //!         ThermCheck.exe --probe    print one snapshot and its findings (debugging)
 //!         ThermCheck.exe --help     all options
 
@@ -16,6 +16,8 @@ mod names;
 mod rules;
 mod sampler;
 mod storage;
+mod tune;
+mod tune_win;
 mod ui;
 mod win;
 
@@ -45,20 +47,30 @@ Usage: ThermCheck.exe [options]
 
   (no options)     open the window and run a check-up
   --tray           start hidden in the system tray
-  --page <name>    open on a page: checkup, live, history, settings
+  --page <name>    open on a page: checkup, live, tuning, history, settings
   --probe          print one snapshot and its findings, then exit
   --version        print the version, then exit
   --help           show this help";
 
 #[derive(Debug, PartialEq)]
 enum Cli {
-    Gui { tray: bool, page: String },
+    Gui {
+        tray: bool,
+        page: String,
+    },
     Probe,
     Version,
     Help,
+    /// Internal: the administrator copy that guards GPU tuning
+    GpuTune {
+        profile: tune::Profile,
+        app_pid: u32,
+    },
+    /// Internal: restore the GPU's factory settings
+    GpuTuneReset,
 }
 
-const PAGES: [&str; 4] = ["checkup", "live", "history", "settings"];
+const PAGES: [&str; 5] = ["checkup", "live", "tuning", "history", "settings"];
 
 /// Parse command-line arguments (without the program name). Unknown options
 /// are an error so typos don't silently do nothing.
@@ -71,6 +83,12 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
             "--probe" => return Ok(Cli::Probe),
             "--version" | "-V" => return Ok(Cli::Version),
             "--help" | "-h" | "/?" => return Ok(Cli::Help),
+            "--gpu-tune" => {
+                let profile = it.next().as_deref().and_then(tune::Profile::from_id).ok_or("unknown tuning level")?;
+                let app_pid = it.next().and_then(|p| p.parse().ok()).ok_or("--gpu-tune needs a process ID")?;
+                return Ok(Cli::GpuTune { profile, app_pid });
+            }
+            "--gpu-tune-reset" => return Ok(Cli::GpuTuneReset),
             "--tray" => tray = true,
             "--page" => {
                 let p = it.next().ok_or("--page needs a page name")?.to_lowercase();
@@ -118,6 +136,8 @@ fn main() -> eframe::Result<()> {
             println!("{HELP}");
             return Ok(());
         }
+        Cli::GpuTune { profile, app_pid } => std::process::exit(tune_win::guard_main(profile, app_pid)),
+        Cli::GpuTuneReset => std::process::exit(tune_win::reset_main()),
         Cli::Gui { tray, page } => (tray, page),
     };
 
@@ -131,8 +151,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(ui::APP_NAME)
-            .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([820.0, 560.0])
+            .with_inner_size([1180.0, 800.0])
+            .with_min_inner_size([920.0, 600.0])
             .with_icon(eframe::egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 }),
         ..Default::default()
     };
@@ -175,6 +195,26 @@ mod tests {
         assert_eq!(parse(&["--version"]), Ok(Cli::Version));
         assert_eq!(parse(&["-h"]), Ok(Cli::Help));
         assert_eq!(parse(&["/?"]), Ok(Cli::Help));
+    }
+
+    #[test]
+    fn tuning_accepts_only_known_levels() {
+        let profile = tune::Profile::UndervoltLight;
+        assert_eq!(parse(&["--gpu-tune", "undervolt-light", "42"]), Ok(Cli::GpuTune { profile, app_pid: 42 }));
+        assert_eq!(parse(&["--gpu-tune-reset"]), Ok(Cli::GpuTuneReset));
+        for bad in [&["--gpu-tune"][..], &["--gpu-tune", "+500", "42"], &["--gpu-tune", "undervolt-light"]] {
+            assert!(parse(bad).is_err());
+        }
+        assert!(parse(&["--gpu-tune", "undervolt-light", "-1"]).is_err());
+    }
+
+    #[test]
+    fn tuning_parses_the_full_unsigned_process_id_without_truncating() {
+        let profile = tune::Profile::OvervoltMedium;
+        let max = u32::MAX.to_string();
+        let overflow = (u64::from(u32::MAX) + 1).to_string();
+        assert_eq!(parse(&["--gpu-tune", profile.id(), &max]), Ok(Cli::GpuTune { profile, app_pid: u32::MAX }));
+        assert_eq!(parse(&["--gpu-tune", profile.id(), &overflow]).unwrap_err(), "--gpu-tune needs a process ID");
     }
 
     #[test]
